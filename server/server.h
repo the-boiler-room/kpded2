@@ -258,6 +258,7 @@ typedef struct client_s
 	download_t		*downloadcache;		// MH: compressed/cached file
 	qboolean		downloadpak;		// MH: download is a pak
 	qboolean		has_xdownload;		// MH: svc_xdownload is supported
+	qboolean		has_modstack;		// Joyeuse: client supports modstack & @moddir downloads
 #else
 	//r1: compress downloads?
 	qboolean		downloadCompressed;
@@ -938,6 +939,10 @@ void SV_ClientBegin (client_t *cl);
 void SV_SendPlayerUpdates (int msec_to_next_frame);
 
 extern cvar_t	*g_features;
+#if KINGPIN
+extern cvar_t	*sv_modstack_notice;
+extern cvar_t	*sv_ragdoll_tuning;
+#endif
 
 // server is able to read clientNum field from gclient_s struct and hide appropriate entity from client
 // game DLL fills clientNum with useful information (current POV index)

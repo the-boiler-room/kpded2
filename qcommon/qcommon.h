@@ -1093,6 +1093,18 @@ char	*EXPORT FS_Gamedir (void);
 char	*FS_NextPath (const char *prevpath);
 void	FS_ExecConfig (const char *filename);
 
+#if KINGPIN
+qboolean	FS_ModDirSafe (const char *dir);
+const char	*FS_Basedir (void);
+void		FS_AddPackDirs (void);
+int			FS_GetPackDirCount (void);
+const char	*FS_GetPackDir (int index);
+const char	*FS_GetModStackString (void);
+qboolean	FS_IsMountedPackDir (const char *dir);
+int			FS_OpenFileInModDir (const char *moddir, const char *relpath, FILE **file, int openHandle, qboolean *closeHandle);
+qboolean	FS_FindFileOwnerModDir (const char *relpath, char *out_moddir, int out_size);
+#endif
+
 qboolean FS_ExistsInGameDir (char *filename);
 
 int		EXPORT FS_FOpenFile (const char *filename, FILE /*@out@*/**file, handlestyle_t openHandle, qboolean *closeHandle);

@@ -13,7 +13,7 @@ OBJS = \
 	$(OBJ)\cmd.obj $(OBJ)\cmodel.obj $(OBJ)\common.obj $(OBJ)\cvar.obj $(OBJ)\files.obj \
 	$(OBJ)\md4.obj $(OBJ)\mersennetwister.obj $(OBJ)\net_chan.obj $(OBJ)\pmove.obj $(OBJ)\redblack.obj \
 	$(OBJ)\sv_antilag.obj $(OBJ)\sv_ccmds.obj $(OBJ)\sv_ents.obj $(OBJ)\sv_game.obj \
-	$(OBJ)\sv_init.obj $(OBJ)\sv_main.obj $(OBJ)\sv_send.obj $(OBJ)\sv_user.obj $(OBJ)\sv_world.obj \
+	$(OBJ)\sv_init.obj $(OBJ)\sv_main.obj $(OBJ)\sv_plugin.obj $(OBJ)\sv_send.obj $(OBJ)\sv_user.obj $(OBJ)\sv_world.obj \
 	$(OBJ)\conproc.obj $(OBJ)\net_wins.obj $(OBJ)\q_shwin.obj $(OBJ)\sys_win.obj
 
 LINK_OBJS = \
@@ -22,14 +22,29 @@ LINK_OBJS = \
 	obj\cmd.obj obj\cmodel.obj obj\common.obj obj\cvar.obj obj\files.obj \
 	obj\md4.obj obj\mersennetwister.obj obj\net_chan.obj obj\pmove.obj obj\redblack.obj \
 	obj\sv_antilag.obj obj\sv_ccmds.obj obj\sv_ents.obj obj\sv_game.obj \
-	obj\sv_init.obj obj\sv_main.obj obj\sv_send.obj obj\sv_user.obj obj\sv_world.obj \
+	obj\sv_init.obj obj\sv_main.obj obj\sv_plugin.obj obj\sv_send.obj obj\sv_user.obj obj\sv_world.obj \
 	obj\conproc.obj obj\net_wins.obj obj\q_shwin.obj obj\sys_win.obj
 
-all: dirs $(OUT)\kpded2.exe
+all: dirs $(OUT)\kpded2.exe plugins
+
+plugins: dirs $(OUT)\ragdoll\sv_plugin.dll
+
+$(OUT)\ragdoll\sv_plugin.dll: plugins\ragdoll_srv\sv_plugin.c game\kp_plugin_api.h game\game.h game\q_shared.h
+	@if not exist $(OUT)\ragdoll mkdir $(OUT)\ragdoll
+	@if not exist $(OUT)\plugobj mkdir $(OUT)\plugobj
+	cl /nologo /O2 /Oi /GS- /MT /W3 /arch:SSE2 /fp:precise /D KINGPIN /D WIN32 /D NDEBUG /D _CRT_SECURE_NO_WARNINGS /D _CRT_NONSTDC_NO_DEPRECATE /Izlib /wd4244 /wd4305 /wd4018 /wd4996 /I. /LD /Fo$(OUT)\plugobj\ /Fe$@ plugins\ragdoll_srv\sv_plugin.c /link /MACHINE:X86 /SAFESEH:NO
 
 qbsptest: dirs $(OUT)\kpx_qbsp_test.exe
 
 nettest: dirs $(OUT)\kpx_net_test.exe
+
+plugintest: dirs plugins $(OUT)\kpx_plugin_test.exe
+
+$(OUT)\kpx_plugin_test.exe: kpx_plugin_test.c server\sv_plugin.c server\sv_plugin.h qcommon\files.c qcommon\redblack.c game\q_shared.c game\kp_plugin_api.h
+	@if not exist $(OUT)\testobj mkdir $(OUT)\testobj
+	cl /nologo /O2 /Oi /GS- /MT /W3 /arch:SSE2 /fp:precise /D KINGPIN /D DEDICATED_ONLY /D WIN32 /D NDEBUG /D _CRT_SECURE_NO_WARNINGS /D _CRT_NONSTDC_NO_DEPRECATE /Izlib /D TEST_PLUGIN_A /wd4244 /wd4305 /wd4018 /wd4996 /I. /LD /Fo$(OUT)\testobj\ /Fe$(OUT)\test_plug_a.dll kpx_plugin_test.c /link /MACHINE:X86 /SAFESEH:NO
+	cl /nologo /O2 /Oi /GS- /MT /W3 /arch:SSE2 /fp:precise /D KINGPIN /D DEDICATED_ONLY /D WIN32 /D NDEBUG /D _CRT_SECURE_NO_WARNINGS /D _CRT_NONSTDC_NO_DEPRECATE /Izlib /D TEST_PLUGIN_B /wd4244 /wd4305 /wd4018 /wd4996 /I. /LD /Fo$(OUT)\testobj\ /Fe$(OUT)\test_plug_b.dll kpx_plugin_test.c /link /MACHINE:X86 /SAFESEH:NO
+	cl /nologo /O2 /Oi /GS- /MT /W3 /arch:SSE2 /fp:precise /D KINGPIN /D DEDICATED_ONLY /D WIN32 /D NDEBUG /D _CRT_SECURE_NO_WARNINGS /D _CRT_NONSTDC_NO_DEPRECATE /Izlib /wd4244 /wd4305 /wd4018 /wd4996 /I. /Fo$(OUT)\testobj\ /Fe$@ kpx_plugin_test.c server\sv_plugin.c qcommon\files.c qcommon\redblack.c game\q_shared.c
 
 $(OUT)\kpx_qbsp_test.exe: kpx_qbsp_test.c qcommon\cmodel.c game\q_shared.c qcommon\md4.c qcommon\qcommon.h qcommon\qfiles.h
 	@if not exist $(OUT)\testobj mkdir $(OUT)\testobj

@@ -105,6 +105,7 @@ char * EXPORT Cmd_Args (void) { return ""; }
 void Cmd_ExecuteString (char *text) { (void)text; }
 
 void FS_InitFilesystem (void) {}
+void FS_AddPackDirs (void) {}
 char * EXPORT FS_Gamedir (void) { return "main"; }
 void SV_Init (void) {}
 void SV_Shutdown (char *finalmsg, qboolean reconnect, qboolean crashing) { (void)finalmsg; (void)reconnect; (void)crashing; }

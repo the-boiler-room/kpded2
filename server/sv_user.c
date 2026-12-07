@@ -379,6 +379,9 @@ recheckdl:
 					start = cs_images + max_images;
 					continue;
 				}
+				// Joyeuse: hide @moddir/ entries from legacy/MH Patch clients
+				if (sv.configstrings[cs][0] == '@' && !sv_client->has_modstack)
+					goto recheckdl;
 				// don't push CS_SOUND files when client will request them itself (assuming newer/custom clients will do so)
 				if ((sv_client->protocol_version > 121 || sv_client->patched >= 9) && !strncmp(sv.configstrings[cs], "sound/", 6))
 				{
@@ -785,6 +788,42 @@ static void SV_New_f (void)
 	MSG_BeginWriting (svc_stufftext);
 	MSG_WriteString ("\n");
 	SV_AddMessage (sv_client, true);
+
+#if KINGPIN
+	if (sv_client->has_modstack)
+	{
+		const char *stack = FS_GetModStackString();
+		const char *rgt = NULL;
+		int p, npacks = FS_GetPackDirCount();
+
+		MSG_BeginWriting (svc_stufftext);
+		MSG_WriteString (va("\177p modstack %s\n", (stack && stack[0]) ? stack : "-"));
+		SV_AddMessage (sv_client, true);
+
+		if (sv_ragdoll_tuning && sv_ragdoll_tuning->string[0])
+		{
+			rgt = sv_ragdoll_tuning->string;
+		}
+		else
+		{
+			for (p = npacks - 1; p >= 0; p--)
+			{
+				const char *m = FS_GetPackDir(p);
+				if (m && FS_OpenFileInModDir(m, "ragdoll.rgt", NULL, HANDLE_NONE, NULL) > 0)
+				{
+					rgt = "ragdoll.rgt";
+					break;
+				}
+			}
+		}
+		if (rgt && rgt[0])
+		{
+			MSG_BeginWriting (svc_stufftext);
+			MSG_WriteString (va("\177p rgt %s\n", rgt));
+			SV_AddMessage (sv_client, true);
+		}
+	}
+#endif
 
 	if (sv_force_reconnect->string[0] && !sv_client->reconnect_done && !NET_IsLANAddress (&sv_client->netchan.remote_address))
 	{
@@ -1293,6 +1332,15 @@ void SV_ClientBegin (client_t *cl)
 		SV_AddMessage (cl, true);
 	}
 
+#if KINGPIN
+	if (!cl->has_modstack && sv_modstack_notice && sv_modstack_notice->intvalue && FS_GetModStackString()[0])
+	{
+		SV_ClientPrintf (cl, PRINT_CHAT,
+			"Note: Server runs Joyeuse mod stack (%s). MH Patch clients play normally; use side-by-side Joyeuse for client ragdolls & per-mod folders.\n",
+			FS_GetModStackString());
+	}
+#endif
+
 	// call the game begin function
 	ge->ClientBegin (cl->edict);
 
@@ -1765,6 +1813,11 @@ static void SV_BeginDownload_f(void)
 #if KINGPIN
 	char		*pe;
 	qboolean	ispak = false;
+	qboolean	ismodpath = false;
+	char		moddir[64];
+	const char	*relpath = NULL;
+	extern qboolean SV_IsBlockedDownloadExt (const char *name);
+	extern qboolean SV_ParseModStackPath (const char *path, char *moddir, int moddir_size, const char **relpath_out);
 #endif
 
 	// MH: free previous download
@@ -1929,7 +1982,7 @@ static void SV_BeginDownload_f(void)
 		//|| name[0] == '.' 
 		// leading slash bad as well, must be in subdir
 		//|| name[0] == '/'
-		|| !isvalidchar (name[0])
+		|| (name[0] != '@' && !isvalidchar (name[0]))
 		// r1: \ is bad in general, client won't even write properly if we do sent it
 		|| strchr (name, '\\')
 #if !KINGPIN
@@ -1952,23 +2005,41 @@ static void SV_BeginDownload_f(void)
 		SV_AddMessage (sv_client, true);
 		return;
 	}
-#if !KINGPIN
-	//r1: non-enhanced clients don't auto download a sprite's skins. this results in crash when trying to render it.
-	else if (sv_client->protocol == PROTOCOL_ORIGINAL && sv_disallow_download_sprites_hack->intvalue == 1 && length >= 4 && !Q_stricmp (name + length - 4, ".sp2"))
+
+	// MH: filename must be lowercase for path checks
+	Q_strlwr (name);
+
+#if KINGPIN
+	if (SV_IsBlockedDownloadExt(name))
 	{
-		Com_Printf ("Refusing download of sprite %s to %s\n", LOG_SERVER|LOG_DOWNLOAD|LOG_WARNING, name, sv_client->name);
-		SV_ClientPrintf (sv_client, PRINT_HIGH, "\nRefusing download of '%s' as your client may not fetch any linked skins.\n"
-												"Please download the '%s' mod to get this file.\n\n", name, Cvar_VariableString ("gamename"));
+		Com_Printf ("Refusing blocked file extension download %s to %s\n", LOG_SERVER|LOG_DOWNLOAD|LOG_WARNING, name, sv_client->name);
 		MSG_BeginWriting (svc_download);
 		MSG_WriteShort (-1);
 		MSG_WriteByte (0);
 		SV_AddMessage (sv_client, true);
-		return;		
+		return;
+	}
+
+	if (name[0] == '@')
+	{
+		if (!sv_client->has_modstack ||
+			!SV_ParseModStackPath(name, moddir, sizeof(moddir), &relpath) ||
+			!isvalidchar(relpath[0]) || !isvalidchar(relpath[strlen(relpath) - 1]))
+		{
+			Com_Printf ("Refusing invalid modstack download path %s to %s\n", LOG_SERVER|LOG_DOWNLOAD|LOG_WARNING, name, sv_client->name);
+			MSG_BeginWriting (svc_download);
+			MSG_WriteShort (-1);
+			MSG_WriteByte (0);
+			SV_AddMessage (sv_client, true);
+			return;
+		}
+		ismodpath = true;
+	}
+	else
+	{
+		relpath = name;
 	}
 #endif
-
-	// MH: filename must be lowercase for path checks
-	Q_strlwr (name);
 
 	valid = true;
 
@@ -1976,36 +2047,36 @@ static void SV_BeginDownload_f(void)
 	{
 		valid = false;
 	}
-	else if (strncmp(name, "players/", 8) == 0) 
+	else if (strncmp(relpath, "players/", 8) == 0) 
 	{
 		if (!(allow_download_players->intvalue & DL_UDP))
 			valid = false;
 	}
 #if KINGPIN
-	else if (strncmp(name, "models/", 7) == 0)
+	else if (strncmp(relpath, "models/", 7) == 0)
 #else
-	else if (strncmp(name, "models/", 7) == 0 || strncmp(name, "sprites/", 8) == 0)
+	else if (strncmp(relpath, "models/", 7) == 0 || strncmp(relpath, "sprites/", 8) == 0)
 #endif
 	{
 		if (!(allow_download_models->intvalue & DL_UDP))
 			valid = false;
 	}
-	else if (strncmp(name, "sound/", 6) == 0)
+	else if (strncmp(relpath, "sound/", 6) == 0)
 	{
 		if (!(allow_download_sounds->intvalue & DL_UDP))
 			valid = false;
 	}
-	else if (strncmp(name, "maps/", 5) == 0)
+	else if (strncmp(relpath, "maps/", 5) == 0)
 	{
 		if (!(allow_download_maps->intvalue & DL_UDP))
 			valid = false;
 	}
-	else if (strncmp(name, "pics/", 5) == 0)
+	else if (strncmp(relpath, "pics/", 5) == 0)
 	{
 		if (!(allow_download_pics->intvalue & DL_UDP))
 			valid = false;
 	}
-	else if ((strncmp(name, "env/", 4) == 0 || strncmp(name, "textures/", 9) == 0))
+	else if ((strncmp(relpath, "env/", 4) == 0 || strncmp(relpath, "textures/", 9) == 0))
 	{
 #if KINGPIN
 		if (!(allow_download_maps->intvalue & DL_UDP))
@@ -2015,14 +2086,21 @@ static void SV_BeginDownload_f(void)
 			valid = false;
 	}
 #if KINGPIN
+	else if (ismodpath && !Q_stricmp(relpath, "ragdoll.rgt"))
+	{
+		/* allowed when allow_download != 0 */
+	}
 	// MH: check downloadable files list
 	else if (!IsDownloadable(name))
 	{
 		valid = false;
 	}
-	else if (length == 8 && !strcmp(name + length - 4, ".pak"))
+
+	if (valid)
 	{
-		ispak = true;
+		size_t rlen = strlen(relpath);
+		if (rlen == 8 && !strncmp(relpath, "pak", 3) && relpath[3] >= '0' && relpath[3] <= '9' && !strcmp(relpath + 4, ".pak"))
+			ispak = true;
 	}
 #else
 	else if (!allow_download_others->intvalue)
@@ -2068,7 +2146,10 @@ invalid:
 		return;
 	}
 
-	sv_client->downloadsize = FS_LoadFile (name, NULL);
+	if (ismodpath)
+		sv_client->downloadsize = FS_OpenFileInModDir (moddir, relpath, NULL, HANDLE_NONE, NULL);
+	else
+		sv_client->downloadsize = FS_LoadFile (name, NULL);
 
 	if (sv_client->downloadsize == -1)
 	{
@@ -2087,18 +2168,26 @@ fail:
 
 #if KINGPIN
 	// MH: client may request files (models) before the PAK containing them is downloaded - refuse them
-	if (lastpakfile && IsDownloadable(strrchr(lastpakfile, '/') + 1))
+	if (lastpakfile && !ispak)
 	{
-		Com_DPrintf ("Refusing to download %s to %s\n", name, sv_client->name);
-		SV_ClientPrintf (sv_client, PRINT_HIGH, "Download refused: file is in %s\n", strrchr(lastpakfile, '/') + 1);
-		MSG_BeginWriting (svc_download);
-		if (sv_client->patched || sv_client->has_xdownload)
-			MSG_WriteShort (-2);
-		else
-			MSG_WriteShort (-1);
-		MSG_WriteByte (0);
-		SV_AddMessage (sv_client, true);
-		return;
+		const char *pakbase = strrchr(lastpakfile, '/');
+		const char *checkname = pakbase ? (pakbase + 1) : lastpakfile;
+		qboolean dlable = ismodpath
+			? IsDownloadable(va("@%s/%s", moddir, checkname))
+			: IsDownloadable(checkname);
+		if (dlable)
+		{
+			Com_DPrintf ("Refusing to download %s to %s\n", name, sv_client->name);
+			SV_ClientPrintf (sv_client, PRINT_HIGH, "Download refused: file is in %s\n", checkname);
+			MSG_BeginWriting (svc_download);
+			if (sv_client->patched || sv_client->has_xdownload)
+				MSG_WriteShort (-2);
+			else
+				MSG_WriteShort (-1);
+			MSG_WriteByte (0);
+			SV_AddMessage (sv_client, true);
+			return;
+		}
 	}
 #endif
 
@@ -2172,7 +2261,10 @@ fail:
 	//download should be ok by here
 	{ // MH: streaming the file from disk/cache instead of preloading it all to memory
 		qboolean closeHandle;
-		if (FS_FOpenFile(name, &sv_client->download, HANDLE_DUPE, &closeHandle) == -1)
+		int openret = ismodpath
+			? FS_OpenFileInModDir(moddir, relpath, &sv_client->download, HANDLE_DUPE, &closeHandle)
+			: FS_FOpenFile(name, &sv_client->download, HANDLE_DUPE, &closeHandle);
+		if (openret == -1)
 		{
 			Com_Printf("Couldn't open %s\n", LOG_SERVER | LOG_DOWNLOAD | LOG_NOTICE, name);
 			goto fail;

@@ -20,6 +20,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 // sv_game.c -- interface to the game dll
 
 #include "server.h"
+#include "sv_plugin.h"
 
 game_export_t	*ge;
 
@@ -987,6 +988,7 @@ void SV_ShutdownGameProgs (void)
 	if (!ge)
 		return;
 	ge->Shutdown ();
+	SV_PluginUnloadAll ();
 	Sys_UnloadGame ();
 	ge = NULL;
 	svs.kpx_game_ex = false;
@@ -1139,6 +1141,8 @@ void SV_InitGameProgs (void)
 	edict_t			*ent;
 	int				i;
 	game_import_t	import;
+	game_import_t	wrapped_import;
+	game_export_t	*real_ge = NULL;
 
 	// unload anything we have now
 	if (ge)
@@ -1206,6 +1210,8 @@ void SV_InitGameProgs (void)
 	import.SaveCurrentGame = SV_SaveNewLevel;
 #endif
 
+	SV_PluginWrapImports (&import, &wrapped_import);
+
 	if (kp_extlimits_game && kp_extlimits_game->value != 0)
 	{
 		game_import_ex_t	import_ex;
@@ -1219,7 +1225,7 @@ void SV_InitGameProgs (void)
 		memset (&import_ex, 0, sizeof(import_ex));
 		import_ex.apiversion = GAME_API_VERSION_KPX;
 		import_ex.struct_size = (int)sizeof(import_ex);
-		import_ex.base = import;
+		import_ex.base = wrapped_import;
 		import_ex.limits.max_edicts = (int)caps.max_edicts;
 		import_ex.limits.max_models = (int)caps.max_models;
 		import_ex.limits.max_sounds = (int)caps.max_sounds;
@@ -1256,7 +1262,7 @@ void SV_InitGameProgs (void)
 		}
 		svs.kpx_game_ex = true;
 		svs.kpx_client_pmove_ex_offset = ge_ex->client_pmove_ex_offset;
-		ge = &ge_ex->base;
+		real_ge = &ge_ex->base;
 		Com_Printf ("Loaded KPX Game DLL, version %d\n", LOG_SERVER, ge_ex->apiversion);
 	}
 	else
@@ -1265,12 +1271,12 @@ void SV_InitGameProgs (void)
 		svs.kpx_game_ex = false;
 		svs.kpx_client_pmove_ex_offset = 0;
 
-		ge = (game_export_t *)Sys_GetGameAPI (&import, sv.attractloop);
+		real_ge = (game_export_t *)Sys_GetGameAPI (&wrapped_import, sv.attractloop);
 
-		if (!ge)
+		if (!real_ge)
 			Com_Error (ERR_HARD, "failed to load game DLL");
 
-		i = ge->apiversion;
+		i = real_ge->apiversion;
 
 		if (i != GAME_API_VERSION)
 		{
@@ -1285,14 +1291,16 @@ void SV_InitGameProgs (void)
 			return;
 		}
 
-		Com_Printf ("Loaded Game DLL, version %d\n", LOG_SERVER, ge->apiversion);
+		Com_Printf ("Loaded Game DLL, version %d\n", LOG_SERVER, real_ge->apiversion);
 	}
 
 	//r1: verify we got essential exports
-	if (!ge->ClientCommand || !ge->ClientBegin || !ge->ClientConnect || !ge->ClientDisconnect || !ge->ClientUserinfoChanged ||
-		!ge->ReadGame || !ge->ReadLevel || !ge->RunFrame || !ge->ServerCommand || !ge->Shutdown || !ge->SpawnEntities ||
-		!ge->WriteGame || !ge->WriteLevel || !ge->Init)
+	if (!real_ge->ClientCommand || !real_ge->ClientBegin || !real_ge->ClientConnect || !real_ge->ClientDisconnect || !real_ge->ClientUserinfoChanged ||
+		!real_ge->ReadGame || !real_ge->ReadLevel || !real_ge->RunFrame || !real_ge->ServerCommand || !real_ge->Shutdown || !real_ge->SpawnEntities ||
+		!real_ge->WriteGame || !real_ge->WriteLevel || !real_ge->Init)
 		Com_Error (ERR_HARD, "Game is missing required exports");
+
+	ge = SV_PluginLoadAll (real_ge);
 
 	ge->Init ();
 	if (!ge->edicts)

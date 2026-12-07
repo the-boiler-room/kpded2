@@ -19,6 +19,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 */
 
 #include "server.h"
+#include "sv_plugin.h"
 #include "../geoip/maxminddb.h"
 
 #define	HEARTBEAT_SECONDS	300
@@ -52,6 +53,8 @@ cvar_t	*allow_download_maps;
 cvar_t	*allow_download_pics;
 #if KINGPIN
 cvar_t	*allow_download_paks;
+cvar_t	*sv_modstack_notice;
+cvar_t	*sv_ragdoll_tuning;
 #else
 cvar_t	*allow_download_textures;
 cvar_t	*allow_download_others;
@@ -1687,6 +1690,10 @@ gotnewcl:
 			// 0 = downloads only (svc_xdownload), 1 = and other packets (svc_cpacket)
 			newcl->compress = atoi(p + 4);
 			newcl->has_xdownload = true;
+		}
+		if (!strcmp(p, "modstack=1"))
+		{
+			newcl->has_modstack = true;
 		}
 	}
 #endif
@@ -3973,6 +3980,14 @@ void SV_Init (void)
 	// MH: underwater sound
 	sv_underwater_sound = Cvar_Get ("sv_underwater_sound", "0", 0);
 	sv_underwater_sound->help = "Play an underwater sound to players that are under water. Default 0.\n";
+
+	sv_modstack_notice = Cvar_Get ("sv_modstack_notice", "1", 0);
+	sv_modstack_notice->help = "Notify legacy clients when a server is using a Joyeuse modstack. Default 1.\n";
+
+	sv_ragdoll_tuning = Cvar_Get ("sv_ragdoll_tuning", "", CVAR_SERVERINFO);
+	sv_ragdoll_tuning->help = "Optional ragdoll tuning preset path (.rgt) advertised to Joyeuse clients. Default empty.\n";
+
+	SV_PluginInitCvars ();
 #endif
 }
 

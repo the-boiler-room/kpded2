@@ -1409,6 +1409,29 @@ static qboolean Sys_LoadGameDLL (int baseq2DLL)
 		game_library = LoadLibrary (name);
 		return game_library != NULL;
 	}
+	/* Check FS_Gamedir() first so kp_packdirs asset overlays never shadow the selected Gameplay Base DLL. */
+	path = FS_Gamedir ();
+	if (path && path[0])
+	{
+		Com_sprintf (name, sizeof(name), "%s/%s", path, gamename);
+		Com_sprintf (newname, sizeof(newname), "%s/%s.new", path, gamename);
+		newExists = fopen (newname, "rb");
+		if (newExists)
+		{
+			fclose (newExists);
+			remove (name);
+			if (rename (newname, name))
+				Com_Printf ("WARNING: %s.new found, failed to replace %s\n", LOG_SERVER|LOG_WARNING, gamename, gamename);
+			else
+				Com_Printf ("%s.new found, renamed to %s\n", LOG_SERVER|LOG_NOTICE, gamename, gamename);
+		}
+		game_library = LoadLibrary (name);
+		if (game_library)
+		{
+			Com_DPrintf ("LoadLibrary (%s)\n", name);
+			return true;
+		}
+	}
 	path = NULL;
 	for (;;)
 	{

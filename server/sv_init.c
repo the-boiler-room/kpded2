@@ -176,10 +176,82 @@ int SV_FindIndex (const char *name, int start, int maxIndex, qboolean create)
 	connecting.
 */
 
+qboolean SV_IsBlockedDownloadExt (const char *name)
+{
+	static const char *blocked_exts[] = {
+		"dll", "exe", "bat", "cmd", "com", "msi", "ps1", "vbs",
+		"js", "scr", "pif", "reg", "sys", "ocx", "cpl", "lnk", "hta", NULL
+	};
+	const char *ext;
+	int i;
+
+	if (!name || !name[0])
+		return true;
+	ext = strrchr(name, '.');
+	if (!ext)
+		return false;
+	ext++;
+	for (i = 0; blocked_exts[i]; i++)
+	{
+		if (!Q_stricmp(ext, blocked_exts[i]))
+			return true;
+	}
+	return false;
+}
+
+qboolean SV_ParseModStackPath (const char *path, char *moddir, int moddir_size, const char **relpath_out)
+{
+	int count, i, best_idx = -1;
+	size_t best_len = 0;
+	const char *p, *rel;
+
+	if (moddir && moddir_size > 0)
+		moddir[0] = 0;
+	if (relpath_out)
+		*relpath_out = NULL;
+	if (!path || path[0] != '@')
+		return false;
+
+	p = path + 1;
+	count = FS_GetPackDirCount();
+	for (i = 0; i < count; i++)
+	{
+		const char *m = FS_GetPackDir(i);
+		size_t len;
+		if (!m || !m[0])
+			continue;
+		len = strlen(m);
+		if (len > best_len && !Q_strncasecmp(p, m, (int)len) && p[len] == '/')
+		{
+			best_len = len;
+			best_idx = i;
+		}
+	}
+	if (best_idx < 0)
+		return false;
+
+	rel = p + best_len + 1;
+	if (!rel[0] || strstr(rel, "..") || strchr(rel, '\\') || strchr(rel, ':') || rel[0] == '/')
+		return false;
+	if (SV_IsBlockedDownloadExt(rel))
+		return false;
+
+	if (moddir && moddir_size > 0)
+	{
+		Q_strncpy(moddir, FS_GetPackDir(best_idx), (size_t)(moddir_size - 1));
+		moddir[moddir_size - 1] = 0;
+	}
+	if (relpath_out)
+		*relpath_out = rel;
+	return true;
+}
+
 static void DownloadIndex(const char *name)
 {
-	char lwrname[MAX_QPATH], *ext;
-	int i;
+	char lwrname[MAX_QPATH], moddir[64], owner[64];
+	const char *relpath = NULL;
+	qboolean ismodpath = false;
+	int i, max_dl;
 
 	// only add to the downloadable files list during the map loading phase
 	if (!allow_download->intvalue || sv.state != ss_loading)
@@ -195,24 +267,41 @@ static void DownloadIndex(const char *name)
 		return;
 	}
 
-	ext = strrchr(lwrname, '.');
-	if (ext && (!strcmp(ext+1, "dll") || !strcmp(ext+1, "exe")))
+	if (SV_IsBlockedDownloadExt(lwrname))
 	{
-		Com_Printf ("WARNING: '%s' will not be downloadable because it is an executable.\n", LOG_SERVER|LOG_WARNING, lwrname);
+		Com_Printf ("WARNING: '%s' will not be downloadable because its file type is blocked.\n", LOG_SERVER|LOG_WARNING, lwrname);
 		return;
 	}
 
-	if (!strchr(lwrname, '/') && !Cvar_VariableString("clientdir")[0])
+	if (lwrname[0] == '@')
 	{
-		Com_Printf ("WARNING: '%s' will not be downloadable because it is not in a subdirectory.\n", LOG_SERVER|LOG_WARNING, lwrname);
-		return;
+		size_t rlen;
+		qboolean ispak;
+
+		if (!SV_ParseModStackPath(lwrname, moddir, sizeof(moddir), &relpath))
+			return;
+		if (FS_OpenFileInModDir(moddir, relpath, NULL, HANDLE_NONE, NULL) <= 0)
+			return;
+		rlen = strlen(relpath);
+		ispak = (rlen == 8 && !strncmp(relpath, "pak", 3) && relpath[3] >= '0' && relpath[3] <= '9' && !strcmp(relpath + 4, ".pak"));
+		if (!ispak && lastpakfile)
+			return;
+		ismodpath = true;
+	}
+	else
+	{
+		if (!strchr(lwrname, '/') && !Cvar_VariableString("clientdir")[0])
+		{
+			Com_Printf ("WARNING: '%s' will not be downloadable because it is not in a subdirectory.\n", LOG_SERVER|LOG_WARNING, lwrname);
+			return;
+		}
+
+		// don't add files that are in a PAK
+		if (FS_LoadFile(lwrname, NULL) > 0 && lastpakfile)
+			return;
 	}
 
-	// don't add files that are in a PAK
-	if (FS_LoadFile(lwrname, NULL) > 0 && lastpakfile)
-		return;
-
-	int max_dl = sv.kpx_active ? (int)sv.kpx_caps.max_images : MAX_IMAGES;
+	max_dl = sv.kpx_active ? (int)sv.kpx_caps.max_images : MAX_IMAGES;
 
 	for (i=0; i<max_dl && sv.dlconfigstrings[i][0]; i++)
 		if (!strcmp(sv.dlconfigstrings[i], lwrname))
@@ -224,6 +313,12 @@ static void DownloadIndex(const char *name)
 	}
 
 	strcpy(sv.dlconfigstrings[i], lwrname);
+
+	if (!ismodpath && FS_FindFileOwnerModDir(lwrname, owner, sizeof(owner)))
+	{
+		if (1 + strlen(owner) + 1 + strlen(lwrname) < sizeof(lwrname))
+			DownloadIndex(va("@%s/%s", owner, lwrname));
+	}
 }
 
 int EXPORT SV_ModelIndex (const char *name)
@@ -654,6 +749,76 @@ static void SV_SpawnServer (const char *server, const char *spawnpoint, server_s
 			Com_sprintf(path, sizeof(path), "%s/%s", FS_Gamedir(), cf->name);
 			if (Sys_FileLength(path) > 0)
 				DownloadIndex(cf->name);
+		}
+	}
+
+	// Joyeuse: advertise PAKs, ragdoll.rgt, clientfiles.txt, and loose mod-owned map from stacked mod dirs
+	{
+		int p, npacks = FS_GetPackDirCount();
+		int cs_models = sv.kpx_active ? sv.kpx_caps.cs_models : CS_MODELS;
+		char owner[64];
+
+		for (p = 0; p < npacks; p++)
+		{
+			const char *moddir = FS_GetPackDir(p);
+			char listpath[MAX_OSPATH];
+			FILE *lf;
+
+			if (!moddir || !moddir[0])
+				continue;
+
+			if (allow_download_paks->intvalue)
+			{
+				for (i = 0; i < 10; i++)
+				{
+					char diskpak[MAX_OSPATH], dlname[MAX_QPATH];
+					Com_sprintf(diskpak, sizeof(diskpak), "%s/%s/pak%d.pak", FS_Basedir(), moddir, i);
+					if (Sys_FileLength(diskpak) > 0)
+					{
+						Com_sprintf(dlname, sizeof(dlname), "@%s/pak%d.pak", moddir, i);
+						DownloadIndex(dlname);
+					}
+				}
+			}
+
+			{
+				char rgtdisk[MAX_OSPATH], rgtdl[MAX_QPATH];
+				Com_sprintf(rgtdisk, sizeof(rgtdisk), "%s/%s/ragdoll.rgt", FS_Basedir(), moddir);
+				if (Sys_FileLength(rgtdisk) > 0)
+				{
+					Com_sprintf(rgtdl, sizeof(rgtdl), "@%s/ragdoll.rgt", moddir);
+					DownloadIndex(rgtdl);
+				}
+			}
+
+			Com_sprintf(listpath, sizeof(listpath), "%s/%s/clientfiles.txt", FS_Basedir(), moddir);
+			lf = fopen(listpath, "r");
+			if (lf)
+			{
+				char line[MAX_QPATH];
+				while (fgets(line, sizeof(line), lf))
+				{
+					char *s = line;
+					size_t n;
+					while (*s == ' ' || *s == '\t')
+						s++;
+					n = strlen(s);
+					while (n > 0 && (s[n - 1] == '\r' || s[n - 1] == '\n' || s[n - 1] == ' ' || s[n - 1] == '\t'))
+						s[--n] = 0;
+					if (!s[0] || s[0] == '#' || (s[0] == '/' && s[1] == '/'))
+						continue;
+					if (1 + strlen(moddir) + 1 + n < MAX_QPATH)
+						DownloadIndex(va("@%s/%s", moddir, s));
+				}
+				fclose(lf);
+			}
+		}
+
+		if (sv.configstrings[cs_models + 1][0] &&
+			FS_FindFileOwnerModDir(sv.configstrings[cs_models + 1], owner, sizeof(owner)))
+		{
+			if (1 + strlen(owner) + 1 + strlen(sv.configstrings[cs_models + 1]) < MAX_QPATH)
+				DownloadIndex(va("@%s/%s", owner, sv.configstrings[cs_models + 1]));
 		}
 	}
 #endif
