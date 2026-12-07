@@ -55,10 +55,11 @@ qboolean CompressBuffer(byte *in, int inlen, sizebuf_t *out, qboolean multi)
 	}
 	else // continue a multi-block compression
 	{
+		int max_in = (out->maxsize > 8192) ? 65532 : 8192;
 		if (!zs.avail_out)
 			return false; // done
-		if (zs.total_in + inlen > 8192)
-			return false; // the patch has an 8K limit
+		if ((int)zs.total_in + inlen > max_in)
+			return false; // the patch has an 8K limit (64K in KPX)
 	}
 
 	zs.next_in = in;
@@ -313,7 +314,8 @@ static void SV_AddMessageSingle (client_t *cl, qboolean reliable)
 	data = MSG_GetData();
 	if (data[0] == svc_layout)
 	{
-		if (MSG_GetLength() > 1025)
+		int max_layout = (cl->protocol == PROTOCOL_KPX) ? KPX_MAX_LAYOUT : 1024;
+		if (MSG_GetLength() > max_layout + 1)
 		{
 			if (sv_gamedebug->intvalue)
 			{
@@ -322,13 +324,14 @@ static void SV_AddMessageSingle (client_t *cl, qboolean reliable)
 					Sys_DebugBreak ();
 			}
 			// truncate it to avoid wasting bandwidth
-			data[1024] = 0;
-			MSG_GetRawMsg()->cursize = 1025;
+			data[max_layout] = 0;
+			MSG_GetRawMsg()->cursize = max_layout + 1;
 		}
 
 		if (!strcmp(data + 1, cl->layout) && (!reliable || !cl->layout_unreliable))
 			return;
 		strncpy(cl->layout, data + 1, sizeof(cl->layout) - 1);
+		cl->layout[sizeof(cl->layout) - 1] = 0;
 		if (reliable)
 			cl->layout_unreliable = 0;
 	}
@@ -407,10 +410,20 @@ static void SV_AddMessageSingle (client_t *cl, qboolean reliable)
 	else if (next->data[0] == svc_temp_entity && sv.antilag_lastclient && !VectorCompare(sv.antilag_lastdelta, vec3_origin)
 		&& !((svs.game_features & GMF_CLIENTNUM) && cl->edict->client->clientNum == sv.antilag_lastclient - 1 && sv_antilagspec->intvalue))
 	{
-		short *pos = (short*)(next->data + 2);
-		pos[0] += sv.antilag_lastdelta[0] * 8;
-		pos[1] += sv.antilag_lastdelta[1] * 8;
-		pos[2] += sv.antilag_lastdelta[2] * 8;
+		if (cl->protocol == PROTOCOL_KPX)
+		{
+			int32 *pos = (int32*)(next->data + 2);
+			pos[0] += (int32)(sv.antilag_lastdelta[0] * 8);
+			pos[1] += (int32)(sv.antilag_lastdelta[1] * 8);
+			pos[2] += (int32)(sv.antilag_lastdelta[2] * 8);
+		}
+		else
+		{
+			short *pos = (short*)(next->data + 2);
+			pos[0] += sv.antilag_lastdelta[0] * 8;
+			pos[1] += sv.antilag_lastdelta[1] * 8;
+			pos[2] += sv.antilag_lastdelta[2] * 8;
+		}
 	}
 
 #if KINGPIN
@@ -422,8 +435,10 @@ static void SV_AddMessageSingle (client_t *cl, qboolean reliable)
 */
 	if (cl->state != cs_spawned && next->data[0] == svc_configstring)
 	{
-		short cs = *(short*)(next->data + 1);
-		if (cs > CS_MODELSKINS && cs < CS_MODELSKINS + MAX_MODELS && next->data[next->cursize - 1] == 3)
+		uint16 cs = *(uint16*)(next->data + 1);
+		int cs_modelskins = sv.kpx_active ? sv.kpx_caps.cs_modelskins : CS_MODELSKINS;
+		int max_models = sv.kpx_active ? (int)sv.kpx_caps.max_models : MAX_MODELS;
+		if (cs > cs_modelskins && cs < cs_modelskins + max_models && next->data[next->cursize - 1] == 3)
 		{
 			next->data[next->cursize] = svc_stufftext;
 			next->data[next->cursize + 1] = 0;
@@ -657,8 +672,10 @@ void EXPORT SV_Multicast (vec3_t /*@null@*/ origin, multicast_t to)
 		if (client->state != cs_spawned && MSG_GetType() == svc_configstring)
 		{
 			byte *data = MSG_GetData();
-			short cs = *(short*)(data + 1);
-			if (cs > CS_IMAGES && cs < CS_IMAGES + MAX_IMAGES)
+			uint16 cs = *(uint16*)(data + 1);
+			int cs_images = sv.kpx_active ? sv.kpx_caps.cs_images : CS_IMAGES;
+			int max_images = sv.kpx_active ? (int)sv.kpx_caps.max_images : MAX_IMAGES;
+			if (cs > cs_images && cs < cs_images + max_images)
 				continue;
 		}
 
@@ -926,49 +943,75 @@ void EXPORT SV_StartSound (vec3_t origin, edict_t *entity, int channel,
 			}
 		}
 
-#if KINGPIN
-		// MH: drop curse sounds when parental lock is enabled
-		if (client->nocurse)
 		{
-			const char *path = sv.configstrings[CS_SOUNDS + soundindex];
-			if (((!strncmp(path, "actors/male/", 12) || !strncmp(path, "actors/female/", 14)) && strchr(path + 14, '/')) || !strncmp(path, "actors/player/male/profanity/", 29))
-				continue;
-		}
-#endif
+			int cs_sounds = sv.kpx_active ? sv.kpx_caps.cs_sounds : CS_SOUNDS;
+			int prev_proto = MSG_GetWriteProtocol ();
+			int cf = clientflags;
+			qboolean send_ent32 = false;
 
-		MSG_BeginWriting (svc_sound);
-		MSG_WriteByte (clientflags);
-		MSG_WriteByte (soundindex);
-
-		if (clientflags & SND_VOLUME)
-			MSG_WriteByte ((int)(volume*255));
-
-		if (clientflags & SND_ATTENUATION)
-		{
-			if (attenuation >= 4.0f)
+			// MH: drop curse sounds when parental lock is enabled
+			if (client->nocurse)
 			{
-				Com_Printf ("GAME WARNING: Attempt to play sound '%s' with illegal attenuation %f, fixed.\n", LOG_WARNING|LOG_SERVER|LOG_GAMEDEBUG, sv.configstrings[CS_SOUNDS+soundindex], attenuation);
-				if (sv_gamedebug->intvalue >= 2)
-					Sys_DebugBreak ();
-				attenuation = 3.984375f;
+				const char *path = sv.configstrings[cs_sounds + soundindex];
+				if (((!strncmp(path, "actors/male/", 12) || !strncmp(path, "actors/female/", 14)) && strchr(path + 14, '/')) || !strncmp(path, "actors/player/male/profanity/", 29))
+					continue;
 			}
-			MSG_WriteByte ((int)(attenuation*64));
-		}
 
-		if (clientflags & SND_OFFSET)
-			MSG_WriteByte ((int)(timeofs*1000));
+			if (client->protocol == PROTOCOL_KPX)
+			{
+				if (soundindex > 255)
+					cf |= SND_INDEX16;
+				if ((cf & SND_ENT) && ent >= 8192)
+				{
+					cf |= SND_ENT32;
+					send_ent32 = true;
+				}
+			}
+
+			MSG_SetWriteProtocol (client->protocol);
+			MSG_BeginWriting (svc_sound);
+			MSG_WriteByte (cf);
+			if (cf & SND_INDEX16)
+				MSG_WriteShort (soundindex);
+			else
+				MSG_WriteByte (soundindex);
+
+			if (cf & SND_VOLUME)
+				MSG_WriteByte ((int)(volume*255));
+
+			if (cf & SND_ATTENUATION)
+			{
+				if (attenuation >= 4.0f)
+				{
+					Com_Printf ("GAME WARNING: Attempt to play sound '%s' with illegal attenuation %f, fixed.\n", LOG_WARNING|LOG_SERVER|LOG_GAMEDEBUG, sv.configstrings[cs_sounds+soundindex], attenuation);
+					if (sv_gamedebug->intvalue >= 2)
+						Sys_DebugBreak ();
+					attenuation = 3.984375f;
+				}
+				MSG_WriteByte ((int)(attenuation*64));
+			}
+
+			if (cf & SND_OFFSET)
+				MSG_WriteByte ((int)(timeofs*1000));
 #if KINGPIN
-		else if (clientflags & SND_PITCH)
-			MSG_WriteByte((int)(timeofs * -64));
+			else if (cf & SND_PITCH)
+				MSG_WriteByte((int)(timeofs * -64));
 #endif
 
-		if (clientflags & SND_ENT)
-			MSG_WriteShort (sendchan);
+			if (cf & SND_ENT)
+			{
+				if (send_ent32)
+					MSG_WriteLong (sendchan);
+				else
+					MSG_WriteShort (sendchan);
+			}
 
-		if (clientflags & SND_POS)
-			MSG_WritePos (origin);
+			if (cf & SND_POS)
+				MSG_WritePos (origin);
 
-		SV_AddMessage (client, (channel & CHAN_RELIABLE));
+			SV_AddMessage (client, (channel & CHAN_RELIABLE));
+			MSG_SetWriteProtocol (prev_proto);
+		}
 	}
 	// if the sound doesn't attenuate,send it to everyone
 	// (global radio chatter, voiceovers, etc)
@@ -1129,7 +1172,9 @@ SV_SendClientDatagram
 */
 static qboolean SV_SendClientDatagram (client_t *client)
 {
+	static byte		kpx_msg_buf[KPX_MAX_MSGLEN];
 	byte			msg_buf[MAX_USABLEMSG];
+	byte			*use_msg_buf;
 	sizebuf_t		msg;
 	int				ret;
 	messagelist_t	*message, *last;
@@ -1166,7 +1211,8 @@ static qboolean SV_SendClientDatagram (client_t *client)
 	}
 
 	//init unreliable portion
-	SZ_Init (&msg, msg_buf, client->netchan.message.buffsize);
+	use_msg_buf = (client->protocol == PROTOCOL_KPX) ? kpx_msg_buf : msg_buf;
+	SZ_Init (&msg, use_msg_buf, client->netchan.message.buffsize);
 
 	msg.allowoverflow = true;
 
@@ -1208,17 +1254,20 @@ static qboolean SV_SendClientDatagram (client_t *client)
 	//this will write an unreliable svc_frame to the message list
 	if (!client->nodata)
 	{
-		byte		frame_buf[4096];
+		static byte	kpx_frame_buf[KPX_MAX_MSGLEN];
+		byte		std_frame_buf[4096];
+		byte		*frame_buf = (client->protocol == PROTOCOL_KPX) ? kpx_frame_buf : std_frame_buf;
+		int			frame_buf_size = (client->protocol == PROTOCOL_KPX) ? (int)sizeof(kpx_frame_buf) : (int)sizeof(std_frame_buf);
 		sizebuf_t	frame;
 		qboolean	reduced = false;
 
 		SV_BuildClientFrame (client);
 
 		//we write svc_frame to it's own buffer to allow for compression
-		SZ_Init (&frame, frame_buf, sizeof(frame_buf));
+		SZ_Init (&frame, frame_buf, frame_buf_size);
 		frame.allowoverflow = true;
 
-		client->new_entities = 9999; // MH: reset new entity limit
+		client->new_entities = 0x7FFFFFFF; // MH: reset new entity limit
 
 #if !KINGPIN
 		if (client->protocol == PROTOCOL_ORIGINAL)

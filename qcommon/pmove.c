@@ -46,12 +46,15 @@ typedef struct
 	cplane_t	groundplane;
 	int			groundcontents;
 
-	int16		previous_origin[3];
+	int			previous_origin[3];
 	qboolean	ladder;
 } pml_t;
 
 static pmove_new_t		*pm;
 static pml_t			pml;
+static int				pm_origin32[3];
+static int				pm_velocity32[3];
+static qboolean			pm_has_ex;
 
 
 // movement parameters
@@ -1428,6 +1431,15 @@ static void PM_DeadMove (void)
 }
 
 
+static int16 PM_ClampShort32 (int v)
+{
+	if (v < -32768)
+		return -32768;
+	if (v > 32767)
+		return 32767;
+	return (int16)v;
+}
+
 static qboolean	PM_GoodPosition (void)
 {
 	trace_t	trace;
@@ -1436,9 +1448,9 @@ static qboolean	PM_GoodPosition (void)
 	if (pm->s.pm_type == PM_SPECTATOR)
 		return true;
 
-	origin[0] = end[0] = pm->s.origin[0]*0.125f;
-	origin[1] = end[1] = pm->s.origin[1]*0.125f;
-	origin[2] = end[2] = pm->s.origin[2]*0.125f;
+	origin[0] = end[0] = (pm_has_ex ? pm_origin32[0] : pm->s.origin[0])*0.125f;
+	origin[1] = end[1] = (pm_has_ex ? pm_origin32[1] : pm->s.origin[1])*0.125f;
+	origin[2] = end[2] = (pm_has_ex ? pm_origin32[2] : pm->s.origin[2])*0.125f;
 	trace = pm->trace (origin, pm->mins, pm->maxs, end);
 
 	return !trace.allsolid;
@@ -1456,19 +1468,19 @@ static void PM_SnapPosition (void)
 {
 	int		sign[3];
 	int		i, j, bits;
-	int16	base[3];
+	int		base[3];
 	// try all single bits first
 	const static int jitterbits[8] = {0,4,1,2,3,5,6,7};
 
 #if KINGPIN
 	qboolean fix = false;
 	client_t *cl;
-	for (i = 0, cl = svs.clients; i < maxclients->intvalue; i++, cl++)
+	for (i = 0, cl = svs.clients; cl && i < maxclients->intvalue; i++, cl++)
 	{
-		if (cl->edict->inuse
-			&& pm->s.origin[0] * 0.125f == cl->edict->s.origin[0]
-			&& pm->s.origin[1] * 0.125f == cl->edict->s.origin[1]
-			&& pm->s.origin[2] * 0.125f == cl->edict->s.origin[2])
+		if (cl->edict && cl->edict->inuse
+			&& (pm_has_ex ? pm_origin32[0] : pm->s.origin[0]) * 0.125f == cl->edict->s.origin[0]
+			&& (pm_has_ex ? pm_origin32[1] : pm->s.origin[1]) * 0.125f == cl->edict->s.origin[1]
+			&& (pm_has_ex ? pm_origin32[2] : pm->s.origin[2]) * 0.125f == cl->edict->s.origin[2])
 		{
 			fix = cl->has_snapfix;
 			break;
@@ -1477,51 +1489,57 @@ static void PM_SnapPosition (void)
 #endif
 
 	// snap velocity to eigths
-	pm->s.velocity[0] = (int)(pml.velocity[0]*8);
-	pm->s.velocity[1] = (int)(pml.velocity[1]*8);
-	pm->s.velocity[2] = (int)(pml.velocity[2]*8);
+	pm_velocity32[0] = (int)(pml.velocity[0]*8);
+	pm_velocity32[1] = (int)(pml.velocity[1]*8);
+	pm_velocity32[2] = (int)(pml.velocity[2]*8);
+	pm->s.velocity[0] = PM_ClampShort32 (pm_velocity32[0]);
+	pm->s.velocity[1] = PM_ClampShort32 (pm_velocity32[1]);
+	pm->s.velocity[2] = PM_ClampShort32 (pm_velocity32[2]);
 
 	for (i=0 ; i<3 ; i++)
 	{
 #if KINGPIN
 		if (fix)
-			pm->s.origin[i] = (int)(pml.origin[i] * 8 + (pml.origin[i] < 0 ? -0.5f : 0.5f)); // MH: round to nearest instead of 0
+			pm_origin32[i] = (int)(pml.origin[i] * 8 + (pml.origin[i] < 0 ? -0.5f : 0.5f)); // MH: round to nearest instead of 0
 		else
 #endif
-			pm->s.origin[i] = (int)(pml.origin[i] * 8);
+			pm_origin32[i] = (int)(pml.origin[i] * 8);
+		pm->s.origin[i] = PM_ClampShort32 (pm_origin32[i]);
 		// MH: rounding-agnostic jitter
-		if (pm->s.origin[i] * 0.125f == pml.origin[i])
+		if (pm_origin32[i] * 0.125f == pml.origin[i])
 			sign[i] = 0;
-		else if (pm->s.origin[i] * 0.125f < pml.origin[i])
+		else if (pm_origin32[i] * 0.125f < pml.origin[i])
 			sign[i] = 1;
 		else
 			sign[i] = -1;
 	}
-	//VectorCopy (pm->s.origin, base);
-	base[0] = pm->s.origin[0];
-	base[1] = pm->s.origin[1];
-	base[2] = pm->s.origin[2];
+	base[0] = pm_origin32[0];
+	base[1] = pm_origin32[1];
+	base[2] = pm_origin32[2];
 
 	// try all combinations
 	for (j=0 ; j<8 ; j++)
 	{
 		bits = jitterbits[j];
-		VectorCopy (base, pm->s.origin);
+		VectorCopy (base, pm_origin32);
 		for (i=0 ; i<3 ; i++)
 			if (bits & (1<<i) )
-				pm->s.origin[i] += sign[i];
+				pm_origin32[i] += sign[i];
+		pm->s.origin[0] = PM_ClampShort32 (pm_origin32[0]);
+		pm->s.origin[1] = PM_ClampShort32 (pm_origin32[1]);
+		pm->s.origin[2] = PM_ClampShort32 (pm_origin32[2]);
 
 		if (PM_GoodPosition ())
 			return;
 	}
 
 	// go back to the last position
-	//XXXXXXXXXXXXXXXXXXXXX this is short -> float !!!!!
-	//VectorCopy (pml.previous_origin, pm->s.origin);
-	pm->s.origin[0] = pml.previous_origin[0];
-	pm->s.origin[1] = pml.previous_origin[1];
-	pm->s.origin[2] = pml.previous_origin[2];
-//	Com_DPrintf ("using previous_origin\n");
+	pm_origin32[0] = pml.previous_origin[0];
+	pm_origin32[1] = pml.previous_origin[1];
+	pm_origin32[2] = pml.previous_origin[2];
+	pm->s.origin[0] = PM_ClampShort32 (pm_origin32[0]);
+	pm->s.origin[1] = PM_ClampShort32 (pm_origin32[1]);
+	pm->s.origin[2] = PM_ClampShort32 (pm_origin32[2]);
 }
 
 #if 0
@@ -1572,26 +1590,29 @@ PM_InitialSnapPosition
 static void PM_InitialSnapPosition(void)
 {
 	int        x, y, z;
-	int16      base[3];
+	int        base[3];
 	const static int offset[3] = { 0, -1, 1 };
 
-	VectorCopy (pm->s.origin, base);
+	VectorCopy (pm_origin32, base);
 
 	for ( z = 0; z < 3; z++ )
 	{
-		pm->s.origin[2] = base[2] + offset[ z ];
+		pm_origin32[2] = base[2] + offset[ z ];
+		pm->s.origin[2] = PM_ClampShort32 (pm_origin32[2]);
 		for ( y = 0; y < 3; y++ )
 		{
-			pm->s.origin[1] = base[1] + offset[ y ];
+			pm_origin32[1] = base[1] + offset[ y ];
+			pm->s.origin[1] = PM_ClampShort32 (pm_origin32[1]);
 			for ( x = 0; x < 3; x++ )
 			{
-				pm->s.origin[0] = base[0] + offset[ x ];
+				pm_origin32[0] = base[0] + offset[ x ];
+				pm->s.origin[0] = PM_ClampShort32 (pm_origin32[0]);
 				if (PM_GoodPosition ())
 				{
-					pml.origin[0] = pm->s.origin[0]*0.125f;
-					pml.origin[1] = pm->s.origin[1]*0.125f;
-					pml.origin[2] = pm->s.origin[2]*0.125f;
-					VectorCopy (pm->s.origin, pml.previous_origin);
+					pml.origin[0] = pm_origin32[0]*0.125f;
+					pml.origin[1] = pm_origin32[1]*0.125f;
+					pml.origin[2] = pm_origin32[2]*0.125f;
+					VectorCopy (pm_origin32, pml.previous_origin);
 					return;
 				}
 			}
@@ -1645,9 +1666,10 @@ Pmove
 Can be called by either the server or the client
 ================
 */
-void Pmove (pmove_new_t *pmove)
+void PmoveEx (pmove_new_t *pmove, int origin32[3], int velocity32[3])
 {
 	pm = pmove;
+	pm_has_ex = origin32 && velocity32;
 
 	// clear results
 	pm->numtouch = 0;
@@ -1661,25 +1683,41 @@ void Pmove (pmove_new_t *pmove)
 	pm->wall_collision = 0;
 #endif
 
-	//pm->
-
 	// clear all pmove local vars
 	memset (&pml, 0, sizeof(pml));
 
-	// convert origin and velocity to float values
-	pml.origin[0] = pm->s.origin[0]*0.125f;
-	pml.origin[1] = pm->s.origin[1]*0.125f;
-	pml.origin[2] = pm->s.origin[2]*0.125f;
+	if (pm_has_ex)
+	{
+		pm_origin32[0] = origin32[0];
+		pm_origin32[1] = origin32[1];
+		pm_origin32[2] = origin32[2];
+		pm_velocity32[0] = velocity32[0];
+		pm_velocity32[1] = velocity32[1];
+		pm_velocity32[2] = velocity32[2];
+	}
+	else
+	{
+		pm_origin32[0] = pm->s.origin[0];
+		pm_origin32[1] = pm->s.origin[1];
+		pm_origin32[2] = pm->s.origin[2];
+		pm_velocity32[0] = pm->s.velocity[0];
+		pm_velocity32[1] = pm->s.velocity[1];
+		pm_velocity32[2] = pm->s.velocity[2];
+	}
 
-	pml.velocity[0] = pm->s.velocity[0]*0.125f;
-	pml.velocity[1] = pm->s.velocity[1]*0.125f;
-	pml.velocity[2] = pm->s.velocity[2]*0.125f;
+	// convert origin and velocity to float values
+	pml.origin[0] = pm_origin32[0]*0.125f;
+	pml.origin[1] = pm_origin32[1]*0.125f;
+	pml.origin[2] = pm_origin32[2]*0.125f;
+
+	pml.velocity[0] = pm_velocity32[0]*0.125f;
+	pml.velocity[1] = pm_velocity32[1]*0.125f;
+	pml.velocity[2] = pm_velocity32[2]*0.125f;
 
 	// save old org in case we get stuck
-	//VectorCopy (pm->s.origin, pml.previous_origin);
-	pml.previous_origin[0] = pm->s.origin[0];
-	pml.previous_origin[1] = pm->s.origin[1];
-	pml.previous_origin[2] = pm->s.origin[2];
+	pml.previous_origin[0] = pm_origin32[0];
+	pml.previous_origin[1] = pm_origin32[1];
+	pml.previous_origin[2] = pm_origin32[2];
 
 	pml.frametime = pm->cmd.msec * 0.001f;
 
@@ -1690,9 +1728,13 @@ void Pmove (pmove_new_t *pmove)
 #if !KINGPIN
 		pml.frametime *= pm->multiplier;
 #endif
-		//PM_FlyMove (false);
 		PM_FlyMove ();
 		PM_SnapPosition ();
+		if (pm_has_ex)
+		{
+			VectorCopy (pm_origin32, origin32);
+			VectorCopy (pm_velocity32, velocity32);
+		}
 		return;
 	}
 
@@ -1704,7 +1746,14 @@ void Pmove (pmove_new_t *pmove)
 	}
 
 	if (pm->s.pm_type == PM_FREEZE)
+	{
+		if (pm_has_ex)
+		{
+			VectorCopy (pm_origin32, origin32);
+			VectorCopy (pm_velocity32, velocity32);
+		}
 		return;		// no movement at all
+	}
 
 	// set mins, maxs, and viewheight
 	PM_CheckDuck ();
@@ -1779,5 +1828,15 @@ void Pmove (pmove_new_t *pmove)
 	PM_CatagorizePosition ();
 
 	PM_SnapPosition ();
+	if (pm_has_ex)
+	{
+		VectorCopy (pm_origin32, origin32);
+		VectorCopy (pm_velocity32, velocity32);
+	}
+}
+
+void Pmove (pmove_new_t *pmove)
+{
+	PmoveEx (pmove, NULL, NULL);
 }
 

@@ -59,8 +59,20 @@ typedef struct mdx_head_s
 } mdx_head_t;
 
 static int objectc = 0;
-static char *objectbounds_filename[MAX_MODELS];
-static int object_bounds[MAX_MODELS][MAX_MODELPART_OBJECTS];
+static int objectbounds_cap = 0;
+static char **objectbounds_filename = NULL;
+static int (*object_bounds)[MAX_MODELPART_OBJECTS] = NULL;
+
+static void MDX_EnsureObjectBoundsCap (int cap)
+{
+	if (cap <= objectbounds_cap)
+		return;
+	objectbounds_filename = (char **)Z_Realloc (objectbounds_filename, (size_t)cap * sizeof(char *));
+	object_bounds = (int (*)[MAX_MODELPART_OBJECTS])Z_Realloc (object_bounds, (size_t)cap * sizeof(int[MAX_MODELPART_OBJECTS]));
+	memset (objectbounds_filename + objectbounds_cap, 0, (size_t)(cap - objectbounds_cap) * sizeof(char *));
+	memset (object_bounds + objectbounds_cap, 0, (size_t)(cap - objectbounds_cap) * sizeof(int[MAX_MODELPART_OBJECTS]));
+	objectbounds_cap = cap;
+}
 
 void EXPORT MDX_ClearObjectBoundsCached(void)
 {
@@ -70,15 +82,19 @@ void EXPORT MDX_ClearObjectBoundsCached(void)
 void EXPORT MDX_GetObjectBounds(const char *mdx_filename, model_part_t *model_part)
 {
 	int i, j;
+	int max_models = sv.kpx_active ? (int)sv.kpx_caps.max_models : MAX_MODELS;
+	int max_bounds = svs.kpx_game_ex ? KPX_DEFAULT_MAX_OBJECT_BOUNDS : MAX_OBJECT_BOUNDS;
+
+	MDX_EnsureObjectBoundsCap (max_models);
 	for (i=0; i<objectc; i++)
 	{
 		if (!Q_stricmp(objectbounds_filename[i], mdx_filename))
 			goto ok;
 	}
 	memset(model_part->object_bounds, 0, sizeof(model_part->object_bounds));
-	if (objectc == MAX_MODELS)
+	if (objectc >= max_models)
 	{
-		Com_Printf ("ERROR: MDX_GetObjectBounds: Reached MAX_MODELS limit, unable to load object-bounds\n", LOG_SERVER|LOG_ERROR);
+		Com_Printf ("ERROR: MDX_GetObjectBounds: Reached max_models (%d) limit, unable to load object-bounds\n", LOG_SERVER|LOG_ERROR, max_models);
 		return;
 	}
 	else
@@ -103,7 +119,7 @@ void EXPORT MDX_GetObjectBounds(const char *mdx_filename, model_part_t *model_pa
 				Com_Printf ("ERROR: MDX_GetObjectBounds: Invalid MDX file \"%s\"\n", LOG_SERVER|LOG_ERROR, mdx_filename);
 				return;
 			}
-			if (*NumObjectBounds + head.num_subobj >= MAX_OBJECT_BOUNDS)
+			if (*NumObjectBounds + head.num_subobj >= max_bounds)
 			{
 				FS_FreeFile(data);
 				Com_Printf ("ERROR: MDX_GetObjectBounds: Out of ObjectBounds items\n", LOG_SERVER|LOG_ERROR);
@@ -463,9 +479,13 @@ void EXPORT PF_Configstring (int index, char *val)
 {
 	char	safestring[MAX_QPATH];
 	size_t	length;
+	int		max_cs = sv.kpx_active ? sv.kpx_caps.max_configstrings : MAX_CONFIGSTRINGS;
+	int		cs_playerskins = sv.kpx_active ? sv.kpx_caps.cs_playerskins : CS_PLAYERSKINS;
+	int		cs_models = sv.kpx_active ? sv.kpx_caps.cs_models : CS_MODELS;
+	int		cs_general = sv.kpx_active ? sv.kpx_caps.cs_general : CS_GENERAL;
 			
 
-	if (index < 0 || index >= MAX_CONFIGSTRINGS)
+	if (index < 0 || index >= max_cs)
 		Com_Error (ERR_DROP, "configstring: bad index %i (data: %s)", index, MakePrintable(val, 0));
 
 	if (!val)
@@ -482,7 +502,7 @@ void EXPORT PF_Configstring (int index, char *val)
 
 	//r1: note, only checking up to maxclients. some mod authors are unaware of CS_GENERAL
 	//and override playerskins with custom info, ugh :(
-	if (val[0] && sv_validate_playerskins->intvalue && index >= CS_PLAYERSKINS && index < CS_PLAYERSKINS + maxclients->intvalue)
+	if (val[0] && sv_validate_playerskins->intvalue && index >= cs_playerskins && index < cs_playerskins + maxclients->intvalue)
 	{
 		char	*p;
 		char	*player_name;
@@ -588,7 +608,7 @@ fixed:
 
 	length = strlen(val);
 
-	if (index > CS_MODELS && index < CS_GENERAL)
+	if (index > cs_models && index < cs_general)
 	{
 		//r1: more configstring validation - some mods don't check the name\model/skin lengths and
 		//this results in overwrite of CS_PLAYERSKINS subscripts.
@@ -601,7 +621,7 @@ fixed:
 			val = safestring;
 		}
 	}
-	else if (length > (sizeof(sv.configstrings[index])*(MAX_CONFIGSTRINGS-index))-1)
+	else if (length > (sizeof(sv.configstrings[index])*(max_cs-index))-1)
 	{
 		//way too long, bail out
 		Com_Error (ERR_DROP, "configstring: index %d, '%s': too long", index, val);
@@ -779,7 +799,10 @@ void EXPORT PF_WriteString (const char *s) {
 }
 
 void EXPORT PF_WritePos (vec3_t pos) {
+	int prev = MSG_GetWriteProtocol ();
+	MSG_SetWriteProtocol (sv.kpx_active ? PROTOCOL_KPX : PROTOCOL_ORIGINAL);
 	MSG_WritePos (pos);
+	MSG_SetWriteProtocol (prev);
 }
 
 void EXPORT PF_WriteDir (vec3_t dir) {
@@ -870,29 +893,34 @@ void EXPORT PF_StartSound (edict_t *entity, int channel, int sound_num, float vo
 		return;
 	}
 
-	if (sound_num >= MAX_SOUNDS || sound_num < 0)
 	{
-		Com_Printf ("GAME ERROR: PF_StartSound with illegal soundindex %d, ignored\n", LOG_SERVER|LOG_GAMEDEBUG|LOG_ERROR, sound_num);
+		int max_sounds = sv.kpx_active ? (int)sv.kpx_caps.max_sounds : MAX_SOUNDS;
+		int cs_sounds = sv.kpx_active ? sv.kpx_caps.cs_sounds : CS_SOUNDS;
 
-		if (sv_gamedebug->intvalue >= 2)
-			Sys_DebugBreak ();
-		return;
-	}
+		if (sound_num >= max_sounds || sound_num < 0)
+		{
+			Com_Printf ("GAME ERROR: PF_StartSound with illegal soundindex %d, ignored\n", LOG_SERVER|LOG_GAMEDEBUG|LOG_ERROR, sound_num);
 
-	channel &= ~CHAN_SERVER_ATTN_CALC;
+			if (sv_gamedebug->intvalue >= 2)
+				Sys_DebugBreak ();
+			return;
+		}
+
+		channel &= ~CHAN_SERVER_ATTN_CALC;
 
 #if KINGPIN
-	{
-		// MH: drop curse sounds when parental lock is enabled
-		int p = NUM_FOR_EDICT(entity);
-		if (p >= 1 && p <= maxclients->intvalue && svs.clients[p - 1].nocurse)
 		{
-			const char *path = sv.configstrings[CS_SOUNDS + sound_num];
-			if (((!strncmp(path, "actors/male/", 12) || !strncmp(path, "actors/female/", 14)) && strchr(path + 14, '/')) || !strncmp(path, "actors/player/male/profanity/", 29))
-				return;
+			// MH: drop curse sounds when parental lock is enabled
+			int p = NUM_FOR_EDICT(entity);
+			if (p >= 1 && p <= maxclients->intvalue && svs.clients[p - 1].nocurse)
+			{
+				const char *path = sv.configstrings[cs_sounds + sound_num];
+				if (((!strncmp(path, "actors/male/", 12) || !strncmp(path, "actors/female/", 14)) && strchr(path + 14, '/')) || !strncmp(path, "actors/player/male/profanity/", 29))
+					return;
+			}
 		}
-	}
 #endif
+	}
 
 #if !KINGPIN
 	//r1: func_plat and friends trickery
@@ -961,6 +989,8 @@ void SV_ShutdownGameProgs (void)
 	ge->Shutdown ();
 	Sys_UnloadGame ();
 	ge = NULL;
+	svs.kpx_game_ex = false;
+	svs.kpx_client_pmove_ex_offset = 0;
 
 	Cvar_ForceSet ("g_features", "0");
 	svs.game_features = 0;
@@ -972,6 +1002,33 @@ void SV_ShutdownGameProgs (void)
 	Z_CheckGameLeaks();
 }
 
+void SV_GetClientPmoveEx (const edict_t *ent, int out_origin[3], int out_velocity[3])
+{
+	if (!ent || !ent->client)
+	{
+		out_origin[0] = out_origin[1] = out_origin[2] = 0;
+		out_velocity[0] = out_velocity[1] = out_velocity[2] = 0;
+		return;
+	}
+	if (svs.kpx_game_ex && svs.kpx_client_pmove_ex_offset > 0)
+	{
+		const kpx_pmove_coords_t *coords = (const kpx_pmove_coords_t *)((const byte *)ent->client + svs.kpx_client_pmove_ex_offset);
+		out_origin[0] = coords->origin[0];
+		out_origin[1] = coords->origin[1];
+		out_origin[2] = coords->origin[2];
+		out_velocity[0] = coords->velocity[0];
+		out_velocity[1] = coords->velocity[1];
+		out_velocity[2] = coords->velocity[2];
+		return;
+	}
+	out_origin[0] = ent->client->ps.pmove.origin[0];
+	out_origin[1] = ent->client->ps.pmove.origin[1];
+	out_origin[2] = ent->client->ps.pmove.origin[2];
+	out_velocity[0] = ent->client->ps.pmove.velocity[0];
+	out_velocity[1] = ent->client->ps.pmove.velocity[1];
+	out_velocity[2] = ent->client->ps.pmove.velocity[2];
+}
+
 /*
 r1: pmove server wrapper.
 any game DLL can supply a standard pmove_t which is then converted into an r1q2 enhanced
@@ -979,6 +1036,13 @@ version (pmove_new_t) and passed onto pmove. think of it as a 'local version' of
 it allows the server to tag on extra data transparently to the game DLL, in this case,
 the multiplier for clients running in the new protocol for fast spectator movement.
 */
+void EXPORT SV_PmoveEx (pmove_t *pm, int origin32[3], int velocity32[3])
+{
+#if KINGPIN
+	PmoveEx (pm, origin32, velocity32);
+#endif
+}
+
 void EXPORT SV_Pmove (pmove_t *pm)
 {
 #if KINGPIN
@@ -1142,27 +1206,87 @@ void SV_InitGameProgs (void)
 	import.SaveCurrentGame = SV_SaveNewLevel;
 #endif
 
-	ge = (game_export_t *)Sys_GetGameAPI (&import, sv.attractloop);
-
-	if (!ge)
-		Com_Error (ERR_HARD, "failed to load game DLL");
-
-	i = ge->apiversion;
-
-	if (i != GAME_API_VERSION)
+	if (kp_extlimits_game && kp_extlimits_game->value != 0)
 	{
-		//note, don't call usual unloadgame since that executes DLL code (which is invalid)
-		Sys_UnloadGame ();
-		ge = NULL;
-#if KINGPIN
-		Com_Error (ERR_HARD, "Game is API version %i (not supported).", i);
-#else
-		Com_Error (ERR_HARD, "Game is API version %i (not supported by this version R1Q2).", i);
-#endif
-		return;
-	}
+		game_import_ex_t	import_ex;
+		game_export_ex_t	*ge_ex;
+		qboolean			found_ex = false;
+		kpx_caps_t			caps;
 
-	Com_Printf ("Loaded Game DLL, version %d\n", LOG_SERVER, ge->apiversion);
+		KPX_CapsInitExtended (&caps);
+		svs.kpx_caps = caps;
+
+		memset (&import_ex, 0, sizeof(import_ex));
+		import_ex.apiversion = GAME_API_VERSION_KPX;
+		import_ex.struct_size = (int)sizeof(import_ex);
+		import_ex.base = import;
+		import_ex.limits.max_edicts = (int)caps.max_edicts;
+		import_ex.limits.max_models = (int)caps.max_models;
+		import_ex.limits.max_sounds = (int)caps.max_sounds;
+		import_ex.limits.max_images = (int)caps.max_images;
+		import_ex.limits.max_lightflares = (int)caps.max_lightflares;
+		import_ex.limits.max_juniors = (int)caps.max_juniors;
+		import_ex.limits.max_clients = (int)caps.max_clients;
+		import_ex.limits.max_object_bounds = KPX_DEFAULT_MAX_OBJECT_BOUNDS;
+		import_ex.limits.coord_bits = (int)caps.coord_bits;
+		import_ex.limits.cs_models = caps.cs_models;
+		import_ex.limits.cs_sounds = caps.cs_sounds;
+		import_ex.limits.cs_images = caps.cs_images;
+		import_ex.limits.cs_modelskins = caps.cs_modelskins;
+		import_ex.limits.cs_lights = caps.cs_lights;
+		import_ex.limits.cs_items = caps.cs_items;
+		import_ex.limits.cs_playerskins = caps.cs_playerskins;
+		import_ex.limits.cs_lightflares = caps.cs_lightflares;
+		import_ex.limits.cs_juniors = caps.cs_juniors;
+		import_ex.limits.cs_general = caps.cs_general;
+		import_ex.limits.max_configstrings = caps.max_configstrings;
+		import_ex.PmoveEx = SV_PmoveEx;
+
+		ge_ex = (game_export_ex_t *)Sys_GetGameAPIEx (&import_ex, sv.attractloop, &found_ex);
+		if (!found_ex)
+			Com_Error (ERR_HARD, "kp_extlimits_game is enabled, but game DLL does not export GetGameAPIEx (v%i).", GAME_API_VERSION_KPX);
+		if (!ge_ex)
+			Com_Error (ERR_HARD, "failed to load KPX game DLL");
+		if (ge_ex->apiversion != GAME_API_VERSION_KPX || ge_ex->struct_size < (int)sizeof(game_export_ex_t))
+		{
+			Sys_UnloadGame ();
+			ge = NULL;
+			Com_Error (ERR_HARD, "KPX game DLL is API version %i (size %i), expected %i", ge_ex->apiversion, ge_ex->struct_size, GAME_API_VERSION_KPX);
+			return;
+		}
+		svs.kpx_game_ex = true;
+		svs.kpx_client_pmove_ex_offset = ge_ex->client_pmove_ex_offset;
+		ge = &ge_ex->base;
+		Com_Printf ("Loaded KPX Game DLL, version %d\n", LOG_SERVER, ge_ex->apiversion);
+	}
+	else
+	{
+		KPX_CapsInitStock (&svs.kpx_caps);
+		svs.kpx_game_ex = false;
+		svs.kpx_client_pmove_ex_offset = 0;
+
+		ge = (game_export_t *)Sys_GetGameAPI (&import, sv.attractloop);
+
+		if (!ge)
+			Com_Error (ERR_HARD, "failed to load game DLL");
+
+		i = ge->apiversion;
+
+		if (i != GAME_API_VERSION)
+		{
+			//note, don't call usual unloadgame since that executes DLL code (which is invalid)
+			Sys_UnloadGame ();
+			ge = NULL;
+#if KINGPIN
+			Com_Error (ERR_HARD, "Game is API version %i (not supported).", i);
+#else
+			Com_Error (ERR_HARD, "Game is API version %i (not supported by this version R1Q2).", i);
+#endif
+			return;
+		}
+
+		Com_Printf ("Loaded Game DLL, version %d\n", LOG_SERVER, ge->apiversion);
+	}
 
 	//r1: verify we got essential exports
 	if (!ge->ClientCommand || !ge->ClientBegin || !ge->ClientConnect || !ge->ClientDisconnect || !ge->ClientUserinfoChanged ||

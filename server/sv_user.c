@@ -279,8 +279,17 @@ static void SV_CreateBaseline (client_t *cl)
 {
 	edict_t			*svent;
 	int				entnum;
+	int				max_edicts = sv.kpx_active ? (int)sv.kpx_caps.max_edicts : MAX_EDICTS;
+	static int		kpx_baseline_spawncount = 0;
 
-	memset (cl->lastlines, 0, sizeof(entity_state_t) * MAX_EDICTS);
+	if (cl->protocol == PROTOCOL_KPX)
+	{
+		if (kpx_baseline_spawncount == svs.spawncount)
+			return;
+		kpx_baseline_spawncount = svs.spawncount;
+	}
+
+	memset (cl->lastlines, 0, sizeof(entity_state_t) * (size_t)max_edicts);
 
 	for (entnum = 1; entnum < ge->num_edicts ; entnum++)
 	{
@@ -344,34 +353,41 @@ static void SV_AddConfigstrings (void)
 	{
 #if KINGPIN
 		int nextdl = 0;
+		int max_cs = sv.kpx_active ? sv.kpx_caps.max_configstrings : MAX_CONFIGSTRINGS;
+		int cs_images = sv.kpx_active ? sv.kpx_caps.cs_images : CS_IMAGES;
+		int max_images = sv.kpx_active ? (int)sv.kpx_caps.max_images : MAX_IMAGES;
+		int cs_sounds = sv.kpx_active ? sv.kpx_caps.cs_sounds : CS_SOUNDS;
+		int max_sounds = sv.kpx_active ? (int)sv.kpx_caps.max_sounds : MAX_SOUNDS;
+#else
+		int max_cs = MAX_CONFIGSTRINGS;
 #endif
 #if !defined(NO_ZLIB) && !KINGPIN
 plainStrings:
 #endif
-		while (start < MAX_CONFIGSTRINGS)
+		while (start < max_cs)
 		{
 			int cs = start;
 #if KINGPIN
 			// MH: send downloadables in place of images
-			if (cs >= CS_IMAGES && cs < CS_IMAGES + MAX_IMAGES)
+			if (cs >= cs_images && cs < cs_images + max_images)
 			{
 recheckdl:
-				cs = MAX_CONFIGSTRINGS + nextdl;
+				cs = max_cs + nextdl;
 				nextdl++;
-				if (nextdl > MAX_IMAGES || !sv.configstrings[cs][0])
+				if (nextdl > max_images || !sv.configstrings[cs][0])
 				{
-					start = CS_IMAGES + MAX_IMAGES;
+					start = cs_images + max_images;
 					continue;
 				}
 				// don't push CS_SOUND files when client will request them itself (assuming newer/custom clients will do so)
 				if ((sv_client->protocol_version > 121 || sv_client->patched >= 9) && !strncmp(sv.configstrings[cs], "sound/", 6))
 				{
 					int i;
-					for (i = 1; i < MAX_SOUNDS; i++)
+					for (i = 1; i < max_sounds; i++)
 					{
-						if (!sv.configstrings[CS_SOUNDS + i][0])
+						if (!sv.configstrings[cs_sounds + i][0])
 							break;
-						if (!strcmp(sv.configstrings[CS_SOUNDS + i], sv.configstrings[cs] + 6))
+						if (!strcmp(sv.configstrings[cs_sounds + i], sv.configstrings[cs] + 6))
 							goto recheckdl;
 					}
 				}
@@ -733,6 +749,8 @@ static void SV_New_f (void)
 
 	//r1: report back the same protocol they used in their connection
 	MSG_WriteLong (sv_client->protocol);
+	if (sv_client->protocol == PROTOCOL_KPX)
+		KPX_WriteCaps (&sv.kpx_caps);
 	MSG_WriteLong (svs.spawncount);
 	MSG_WriteByte (sv.attractloop);
 	MSG_WriteString (gamedir);
@@ -978,36 +996,42 @@ static void SV_BaselinesMessage (qboolean userCmd)
 plainLines:
 #endif
 		start = startPos;
-		while (start < MAX_EDICTS)
 		{
-			base = &sv_client->lastlines[start];
-			if (base->number)
+			int max_edicts = sv.kpx_active ? (int)sv.kpx_caps.max_edicts : MAX_EDICTS;
+			int prev_proto = MSG_GetWriteProtocol ();
+			MSG_SetWriteProtocol (sv_client->protocol);
+			while (start < max_edicts)
 			{
-				MSG_BeginWriting (svc_spawnbaseline);
-#if KINGPIN
-				SV_WriteDeltaEntity (&null_entity_state, base, true, true, false, 100);
-#else
-				SV_WriteDeltaEntity (&null_entity_state, base, true, true, sv_client->protocol, sv_client->protocol_version);
-#endif
-				wrote += MSG_GetLength();
-				SV_AddMessage (sv_client, true);
-
-				//we add in a stuffcmd every 500 bytes to ensure that old clients will transmit a
-				//netchan ack asap. uuuuuuugly...
-#if KINGPIN
-				if (sv_client->patched < 4 && wrote >= 1300) // MH: patched client doesn't need this
-#else
-				if (wrote >= 500)
-#endif
+				base = &sv_client->lastlines[start];
+				if (base->number)
 				{
-					MSG_BeginWriting (svc_stufftext);
-					MSG_WriteString ("cmd \177n\n");
+					MSG_BeginWriting (svc_spawnbaseline);
+#if KINGPIN
+					SV_WriteDeltaEntity (&null_entity_state, base, true, true, false, 100);
+#else
+					SV_WriteDeltaEntity (&null_entity_state, base, true, true, sv_client->protocol, sv_client->protocol_version);
+#endif
+					wrote += MSG_GetLength();
 					SV_AddMessage (sv_client, true);
-					wrote = 0;
-				}
 
+					//we add in a stuffcmd every 500 bytes to ensure that old clients will transmit a
+					//netchan ack asap. uuuuuuugly...
+#if KINGPIN
+					if (sv_client->patched < 4 && wrote >= 1300) // MH: patched client doesn't need this
+#else
+					if (wrote >= 500)
+#endif
+					{
+						MSG_BeginWriting (svc_stufftext);
+						MSG_WriteString ("cmd \177n\n");
+						SV_AddMessage (sv_client, true);
+						wrote = 0;
+					}
+
+				}
+				start++;
 			}
-			start++;
+			MSG_SetWriteProtocol (prev_proto);
 		}
 	}
 #if !defined(NO_ZLIB) && !KINGPIN
@@ -1202,7 +1226,8 @@ void SV_ClientBegin (client_t *cl)
 	cl->state = cs_spawned;
 
 	// MH: reset client-private entity information
-	memset(cl->entity_state, 0, sizeof(cl->entity_state));
+	if (cl->entity_state && cl->entity_state_count > 0)
+		memset(cl->entity_state, 0, sizeof(*cl->entity_state) * cl->entity_state_count);
 
 	// MH: write serverdata to client demo
 	if (cl->demofile)
@@ -1224,13 +1249,15 @@ void SV_ClientBegin (client_t *cl)
 	// MH: send image configstrings now (downloadables were sent in their place earlier)
 	{
 		int i;
-		for (i=0; i<MAX_IMAGES; i++)
+		int cs_images = sv.kpx_active ? sv.kpx_caps.cs_images : CS_IMAGES;
+		int max_images = sv.kpx_active ? (int)sv.kpx_caps.max_images : MAX_IMAGES;
+		for (i=0; i<max_images; i++)
 		{
-			if (sv.configstrings[CS_IMAGES + i][0] || (!i && sv.dlconfigstrings[i][0]))
+			if (sv.configstrings[cs_images + i][0] || (!i && sv.dlconfigstrings[i][0]))
 			{
 				MSG_BeginWriting (svc_configstring);
-				MSG_WriteShort (CS_IMAGES + i);
-				MSG_WriteString (sv.configstrings[CS_IMAGES + i]);
+				MSG_WriteShort (cs_images + i);
+				MSG_WriteString (sv.configstrings[cs_images + i]);
 				SV_AddMessage (cl, true);
 			}
 		}
@@ -1708,8 +1735,9 @@ int GetDownloadRate()
 static qboolean IsDownloadable(const char *file)
 {
 	int i;
+	int max_images = sv.kpx_active ? (int)sv.kpx_caps.max_images : MAX_IMAGES;
 
-	for (i=0; i<MAX_IMAGES; i++)
+	for (i=0; i<max_images; i++)
 	{
 		if (!sv.dlconfigstrings[i][0])
 			break;

@@ -410,6 +410,17 @@ void SV_CleanClient (client_t *drop)
 		Z_Free(drop->entities);
 		drop->lastlines = drop->entities = NULL;
 	}
+	else
+	{
+		drop->lastlines = NULL;
+	}
+	if (drop->entity_state)
+	{
+		Z_Free(drop->entity_state);
+		drop->entity_state = NULL;
+		drop->entity_state_count = 0;
+	}
+	Netchan_FreeKPX (&drop->netchan);
 
 	// MH: client demo
 	if (drop->demofile)
@@ -1124,6 +1135,7 @@ static void SVC_DirectConnect (void)
 	unsigned	version;
 	int			challenge;
 	int			previousclients;
+	qboolean	kpx_requested = false;
 
 	qboolean	allowed;
 	qboolean	reconnected;
@@ -1144,10 +1156,35 @@ static void SVC_DirectConnect (void)
 
 	Com_DPrintf ("SVC_DirectConnect (%s)\n", NET_AdrToString (adr));
 
+	for (i = 5; i < Cmd_Argc(); i++)
+	{
+		if (!strcmp(Cmd_Argv(i), "kpx=1"))
+		{
+			kpx_requested = true;
+			break;
+		}
+	}
+
 	//r1: check version first of all
 	protocol= atoi(Cmd_Argv(1));
 #if KINGPIN
-	if (protocol != PROTOCOL_ORIGINAL)
+	if (sv.kpx_active)
+	{
+		if (protocol != PROTOCOL_ORIGINAL && protocol != PROTOCOL_KPX)
+		{
+			Netchan_OutOfBandPrint (NS_SERVER, adr, "print\nYou need Kingpin KPX to play on this server.\n");
+			Com_DPrintf ("    rejected connect from protocol %i\n", protocol);
+			return;
+		}
+		if (protocol != PROTOCOL_KPX && !kpx_requested)
+		{
+			Netchan_OutOfBandPrint (NS_SERVER, adr, "print\nThis server requires KPX extended limits (kp_extlimits_game 1).\n");
+			Com_DPrintf ("    rejected non-KPX client\n");
+			return;
+		}
+		protocol = PROTOCOL_KPX;
+	}
+	else if (protocol != PROTOCOL_ORIGINAL)
 	{
 		Netchan_OutOfBandPrint (NS_SERVER, adr, "print\nYou need Kingpin to play on this server.\n");
 #else
@@ -1747,6 +1784,8 @@ gotnewcl:
 
 	//moved netchan to here so userinfo changes can see remote address
 	Netchan_Setup (NS_SERVER, &newcl->netchan, adr, protocol, qport, msglen);
+	if (protocol == PROTOCOL_KPX)
+		Netchan_EnableKPX (&newcl->netchan, (int)sv.kpx_caps.max_msglen);
 
 	// parse some info from the info strings
 	strcpy (newcl->userinfo, userinfo);
@@ -1792,15 +1831,30 @@ gotnewcl:
 	newcl->msgListEnd = newcl->msgListStart = newcl->messageListData;
 	newcl->msgListStart->data = NULL;
 
-	// MH: allocate per-client entity states including baselines
+	// MH: allocate per-client entity states including baselines (KPX shares sv.kpx_baselines)
 #if KINGPIN
 	if (newcl->has_varfps)
 		newcl->num_entities = UPDATE_BACKUP * 128; // should match client's MAX_PARSE_ENTITIES value
 	else
 #endif
 		newcl->num_entities = UPDATE_BACKUP * 64; // should match client's MAX_PARSE_ENTITIES value
-	newcl->entities = Z_TagMalloc(sizeof(entity_state_t) * (newcl->num_entities + MAX_EDICTS), TAGMALLOC_CL_ENTS);
-	newcl->lastlines = newcl->entities + newcl->num_entities;
+	if (protocol == PROTOCOL_KPX)
+	{
+		int max_edicts = (int)sv.kpx_caps.max_edicts;
+		if (newcl->num_entities < max_edicts * 2)
+			newcl->num_entities = max_edicts * 2;
+		newcl->entities = Z_TagMalloc(sizeof(entity_state_t) * newcl->num_entities, TAGMALLOC_CL_ENTS);
+		newcl->lastlines = sv.kpx_baselines;
+		newcl->entity_state_count = max_edicts;
+	}
+	else
+	{
+		newcl->entities = Z_TagMalloc(sizeof(entity_state_t) * (newcl->num_entities + MAX_EDICTS), TAGMALLOC_CL_ENTS);
+		newcl->lastlines = newcl->entities + newcl->num_entities;
+		newcl->entity_state_count = MAX_EDICTS;
+	}
+	newcl->entity_state = Z_TagMalloc(sizeof(*newcl->entity_state) * newcl->entity_state_count, TAGMALLOC_CL_ENTS);
+	memset(newcl->entity_state, 0, sizeof(*newcl->entity_state) * newcl->entity_state_count);
 
 	//r1: per client baselines are now used
 	//SV_CreateBaseline (newcl);
@@ -2431,6 +2485,9 @@ static void SV_ReadPackets (void)
 	//Com_Printf ("ReadPackets\n");
 	for (;;)
 	{
+		net_message.data = net_message_buffer;
+		net_message.buffsize = sizeof(net_message_buffer);
+		net_message.maxsize = sizeof(net_message_buffer);
 		j = NET_GetPacket (NS_SERVER, &net_from, &net_message);
 
 		if (!j)
@@ -2623,6 +2680,9 @@ static void SV_ReadPackets (void)
 	// MH: process Gamespy packets
 	for (;;)
 	{
+		net_message.data = net_message_buffer;
+		net_message.buffsize = sizeof(net_message_buffer);
+		net_message.maxsize = sizeof(net_message_buffer);
 		j = NET_GetPacket(NS_SERVER_GS, &net_from, &net_message);
 
 		if (!j)
@@ -3984,6 +4044,7 @@ void SV_Shutdown (char *finalmsg, qboolean reconnect, qboolean crashing)
 	// free current level
 	if (sv.demofile)
 		fclose (sv.demofile);
+	SV_FreeLevelBuffers ();
 	memset (&sv, 0, sizeof(sv));
 	Com_SetServerState (sv.state);
 

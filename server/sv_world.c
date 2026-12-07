@@ -45,15 +45,17 @@ typedef struct areanode_s
 	link_t	solid_edicts;
 } areanode_t;
 
-#define	AREA_DEPTH	4
-#define	AREA_NODES	32
+#define	AREA_DEPTH_STOCK	4
+#define	AREA_DEPTH_EXT		7
+#define	MAX_AREA_NODES		256
 
 #if !KINGPIN
 unsigned int		sv_tracecount;
 #endif
 
-static areanode_t	sv_areanodes[AREA_NODES];
+static areanode_t	sv_areanodes[MAX_AREA_NODES];
 static int			sv_numareanodes;
+static int			sv_area_depth = AREA_DEPTH_STOCK;
 
 static const float		*area_mins, *area_maxs;
 static edict_t	**area_list;
@@ -102,7 +104,7 @@ static areanode_t *SV_CreateAreaNode (int depth, const vec3_t mins, const vec3_t
 	ClearLink (&anode->trigger_edicts);
 	ClearLink (&anode->solid_edicts);
 	
-	if (depth == AREA_DEPTH)
+	if (depth == sv_area_depth)
 	{
 		anode->axis = -1;
 		anode->children[0] = anode->children[1] = NULL;
@@ -140,6 +142,7 @@ void SV_ClearWorld (void)
 {
 	memset (sv_areanodes, 0, sizeof(sv_areanodes));
 	sv_numareanodes = 0;
+	sv_area_depth = (kp_extlimits_world && kp_extlimits_world->intvalue) ? AREA_DEPTH_EXT : AREA_DEPTH_STOCK;
 	SV_CreateAreaNode (0, sv.models[1]->mins, sv.models[1]->maxs);
 }
 
@@ -588,17 +591,28 @@ SV_PointContents
 */
 int EXPORT SV_PointContents (vec3_t p)
 {
-	edict_t		*touch[MAX_EDICTS], *hit;
-	int			i, num;
+	static edict_t	**touch = NULL;
+	static int		touch_cap = 0;
+	edict_t		*hit;
+	int			i, num, max_edicts;
 	int			contents, c2;
 	int			headnode;
-//	float		*angles;
+
+	max_edicts = sv.kpx_active ? (int)sv.kpx_caps.max_edicts : MAX_EDICTS;
+	if (max_edicts > touch_cap)
+	{
+		edict_t **grown = (edict_t **)realloc (touch, (size_t)max_edicts * sizeof(edict_t *));
+		if (!grown)
+			Com_Error (ERR_FATAL, "SV_PointContents: out of memory (%i)", max_edicts);
+		touch = grown;
+		touch_cap = max_edicts;
+	}
 
 	// get base contents from world
 	contents = CM_PointContents (p, sv.models[1]->headnode);
 
 	// or in contents from all the other entities
-	num = SV_AreaEdicts (p, p, touch, MAX_EDICTS, AREA_SOLID);
+	num = SV_AreaEdicts (p, p, touch, max_edicts, AREA_SOLID);
 
 	for (i=0 ; i<num ; i++)
 	{
@@ -674,14 +688,26 @@ SV_ClipMoveToEntities
 */
 static void SV_ClipMoveToEntities (moveclip_t *clip )
 {
-	int			i, num;
-	edict_t		*touchlist[MAX_EDICTS], *touch;
+	static edict_t	**touchlist = NULL;
+	static int		touchlist_cap = 0;
+	int			i, num, max_edicts;
+	edict_t		*touch;
 	trace_t		trace;
 	int			headnode;
 	float		*angles;
 
+	max_edicts = sv.kpx_active ? (int)sv.kpx_caps.max_edicts : MAX_EDICTS;
+	if (max_edicts > touchlist_cap)
+	{
+		edict_t **grown = (edict_t **)realloc (touchlist, (size_t)max_edicts * sizeof(edict_t *));
+		if (!grown)
+			Com_Error (ERR_FATAL, "SV_ClipMoveToEntities: out of memory (%i)", max_edicts);
+		touchlist = grown;
+		touchlist_cap = max_edicts;
+	}
+
 	num = SV_AreaEdicts (clip->boxmins, clip->boxmaxs, touchlist
-		, MAX_EDICTS, AREA_SOLID);
+		, max_edicts, AREA_SOLID);
 
 	// be careful, it is possible to have an entity in this
 	// list removed before we get to it (killtriggered)

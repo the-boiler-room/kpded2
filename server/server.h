@@ -101,16 +101,19 @@ typedef struct
 	int			framenum;
 
 	char		name[MAX_QPATH];			// map name, or cinematic name
-	struct cmodel_s		*models[MAX_MODELS];
+	struct cmodel_s		**models;
 
-	char		configstrings[MAX_CONFIGSTRINGS][MAX_QPATH];
+	char		(*configstrings)[MAX_QPATH];
 #if KINGPIN
-	// MH: downloadable files
-	char		dlconfigstrings[MAX_IMAGES][MAX_QPATH];
+	// MH: downloadable files (kept contiguous immediately after configstrings)
+	char		(*dlconfigstrings)[MAX_QPATH];
 
 	// MH: standing in lava/slime sound index
 	int			snd_fry;
 #endif
+	qboolean	kpx_active;
+	kpx_caps_t	kpx_caps;
+	entity_state_t	*kpx_baselines;
 
 	//r1: pointer now (since each client now has their own set) - this avoids
 	//having a stupid 17mb [MAX_CLIENTS][MAX_EDICTS] array.
@@ -155,6 +158,8 @@ typedef struct
 	int					areabytes;
 	byte				areabits[MAX_MAP_AREAS/8];		// portalarea visibility bits
 	player_state_t 	ps;
+	int					kpx_pm_origin[3];
+	int					kpx_pm_velocity[3];
 	int					num_entities;
 	int					first_entity;		// into the circular sv_packet_entities[]
 	int					senttime;			// for ping calculations
@@ -338,14 +343,15 @@ typedef struct client_s
 
 	pmovestatus_t	current_move;
 
-	// MH: client-private entity information
+	// MH: client-private entity information (allocated dynamically per max_edicts)
 	struct
 	{
 		byte		event;				// event to be sent in next frame
 		byte		muzzleflash;		// muzzleflash to be sent in next frame
 		byte		hidden;				// hidden by sv_antiwallhack: 1=model removed, 2=entity removed
 		vec3_t		hidden_origin;		// hidden origin
-	} entity_state[MAX_EDICTS];
+	} *entity_state;
+	int				entity_state_count;
 
 	// MH: entities hidden by sv_antiwallhack
 #define MAX_HIDDEN_ENTITIES 32
@@ -368,7 +374,7 @@ typedef struct client_s
 	int				new_entities;
 
 	// MH: last layout message (to avoid sending duplicates)
-	char			layout[1024];
+	char			layout[KPX_MAX_LAYOUT];
 	int				layout_unreliable;
 
 	// MH: cl_maxfps cvar value
@@ -463,6 +469,9 @@ typedef struct
 #endif
 
 	int					game_features;
+	qboolean			kpx_game_ex;
+	int					kpx_client_pmove_ex_offset;
+	kpx_caps_t			kpx_caps;
 } server_static_t;
 
 extern	cvar_t	*sv_ratelimit_status;
@@ -786,6 +795,8 @@ qboolean EXPORT PF_inPHS (vec3_t p1, vec3_t p2);
 void SV_InitGameProgs (void);
 void SV_ShutdownGameProgs (void);
 void SV_InitEdict (edict_t *e);
+void SV_FreeLevelBuffers (void);
+void SV_GetClientPmoveEx (const edict_t *ent, int out_origin[3], int out_velocity[3]);
 
 //
 // sv_antilag.c

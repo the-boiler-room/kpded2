@@ -35,6 +35,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #endif
 
 #include "../game/q_shared.h"
+#include "kpx_proto.h"
 
 #if KINGPIN
 #define	BASEDIRNAME	"main"
@@ -180,7 +181,7 @@ typedef struct messagelist_s
 	struct messagelist_s	*next;
 
 	//message length
-	int16					cursize;
+	int						cursize;
 
 	//is it reliable?
 	byte					reliable;
@@ -203,6 +204,14 @@ void SZ_Print (sizebuf_t *buf, const char *data);	// strcats onto the sizebuf
 extern	entity_state_t	null_entity_state;
 extern	usercmd_t		null_usercmd;
 extern	cvar_t			uninitialized_cvar;
+
+void MSG_SetReadProtocol (int protocol);
+int  MSG_GetReadProtocol (void);
+void MSG_SetWriteProtocol (int protocol);
+int  MSG_GetWriteProtocol (void);
+void KPX_WriteCaps (const kpx_caps_t *caps);
+void KPX_WriteCapsBuf (sizebuf_t *sb, const kpx_caps_t *caps);
+void KPX_ReadCaps (sizebuf_t *sb, kpx_caps_t *caps);
 
 void MSG_WriteChar (int c);
 void MSG_BeginWriting (int c);
@@ -913,6 +922,16 @@ typedef struct
 	unsigned	in_dropped;
 
 	unsigned	packetdup;
+
+	qboolean	kpx_frag_enabled;
+	int			kpx_max_msglen;
+	byte		*kpx_message_buf;
+	byte		*kpx_reliable_buf;
+	byte		*kpx_frag_send_buf;
+	byte		*kpx_frag_recv_buf;
+	unsigned	kpx_frag_recv_seq;
+	int			kpx_frag_recv_len;
+	qboolean	kpx_frag_recv_reliable;
 } netchan_t;
 
 extern	netadr_t	net_from;
@@ -922,6 +941,8 @@ extern	byte		net_message_buffer[MAX_MSGLEN];
 
 void Netchan_Init (void);
 void Netchan_Setup (netsrc_t sock, netchan_t *chan, netadr_t *adr, int protocol, int qport, unsigned msglen);
+void Netchan_EnableKPX (netchan_t *chan, int max_msglen);
+void Netchan_FreeKPX (netchan_t *chan);
 
 qboolean Netchan_NeedReliable (netchan_t *chan);
 int	 Netchan_Transmit (netchan_t *chan, int length, const byte /*@null@*/*data);
@@ -1001,13 +1022,16 @@ typedef struct
 	int			contents;
 	int			cluster;
 	int			area;
-	uint16		firstleafbrush;
-	uint16		numleafbrushes;
+	uint32		firstleafbrush;
+	uint32		numleafbrushes;
 } cleaf_t;
 
 extern	int			numclusters;
 extern	int			numcmodels;
-extern	cleaf_t		map_leafs[MAX_MAP_LEAFS];
+extern	cleaf_t		*map_leafs;
+extern	mapsurface_t	*map_surfaces;
+extern	cvar_t		*kp_extlimits_world;
+extern	cvar_t		*kp_extlimits_game;
 
 #define	CM_NumClusters	(numclusters)
 #define	CM_NumInlineModels	(numcmodels)
@@ -1038,6 +1062,7 @@ extern qboolean pm_airaccelerate;
 #endif
 
 void Pmove (pmove_new_t *pmove);
+void PmoveEx (pmove_new_t *pmove, int origin32[3], int velocity32[3]);
 
 // MH: used in SV_BuildClientFrame
 void PM_ClipVelocity (vec3_t in, vec3_t normal, vec3_t out, float overbounce);
@@ -1281,6 +1306,7 @@ void	Sys_AppActivate (void);
 #ifndef NO_SERVER
 void	Sys_UnloadGame (void);
 void *Sys_GetGameAPI (void *parms, int baseq2DLL);
+void *Sys_GetGameAPIEx (void *parms, int baseq2DLL, qboolean *found_ex);
 // loads the game dll and calls the api init function
 
 char	*Sys_ConsoleInput (void);

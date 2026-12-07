@@ -57,10 +57,10 @@ void SV_WriteDeltaEntity (const entity_state_t *from, const entity_state_t *to, 
 		return;
 	}
 
-	if (from->number >= MAX_EDICTS || from->number < 0)
+	if (from->number >= (sv.kpx_active ? (int)sv.kpx_caps.max_edicts : MAX_EDICTS) || from->number < 0)
 		Com_Error (ERR_FATAL, "SV_WriteDeltaEntity: Bad 'from' entity number %d", from->number);
 
-	if (to->number >= MAX_EDICTS || to->number < 1)
+	if (to->number >= (sv.kpx_active ? (int)sv.kpx_caps.max_edicts : MAX_EDICTS) || to->number < 1)
 		Com_Error (ERR_FATAL, "SV_WriteDeltaEntity: Bad 'to' entity number %d", to->number);
 
 // send an update
@@ -344,7 +344,12 @@ void SV_WriteDeltaEntity (const entity_state_t *from, const entity_state_t *to, 
 		MSG_WriteByte (to->number);
 
 	if (bits & U_MODEL)
-		MSG_WriteByte (to->modelindex);
+	{
+		if (MSG_GetWriteProtocol () == PROTOCOL_KPX)
+			MSG_WriteShort (to->modelindex);
+		else
+			MSG_WriteByte (to->modelindex);
+	}
 #if !KINGPIN
 	if (bits & U_MODEL2)
 		MSG_WriteByte (to->modelindex2);
@@ -377,7 +382,12 @@ void SV_WriteDeltaEntity (const entity_state_t *from, const entity_state_t *to, 
 					c2 |= 4;
 				MSG_WriteByte (c2);
 				if (c2 & 1)
-					MSG_WriteByte (to->model_parts[a].modelindex);
+				{
+					if (MSG_GetWriteProtocol () == PROTOCOL_KPX)
+						MSG_WriteShort (to->model_parts[a].modelindex);
+					else
+						MSG_WriteByte (to->model_parts[a].modelindex);
+				}
 				if (c2 & 2)
 					MSG_WriteByte (to->model_parts[a].invisible_objects);
 				if (c2 & 4)
@@ -395,7 +405,12 @@ void SV_WriteDeltaEntity (const entity_state_t *from, const entity_state_t *to, 
 		}
 	}
 	if (bits & U_PART3MODEL)
-		MSG_WriteByte (to->model_parts[3].modelindex);
+	{
+		if (MSG_GetWriteProtocol () == PROTOCOL_KPX)
+			MSG_WriteShort (to->model_parts[3].modelindex);
+		else
+			MSG_WriteByte (to->model_parts[3].modelindex);
+	}
 #endif
 
 	if (bits & U_FRAME8)
@@ -493,10 +508,24 @@ void SV_WriteDeltaEntity (const entity_state_t *from, const entity_state_t *to, 
 
 	if (bits & U_MODELLIGHT)
 	{
-		int c=0, a;
-		for (a=0; a<to->model_lighting.num_dir_lights; a++)
-			c += (to->model_lighting.light_indexes[a] + 1) << (a * 10);
-		MSG_WriteLong(c);
+		if (MSG_GetWriteProtocol () == PROTOCOL_KPX)
+		{
+			int cnt = to->model_lighting.num_dir_lights, a;
+			if (cnt < 0)
+				cnt = 0;
+			else if (cnt > MAX_MODEL_DIR_LIGHTS)
+				cnt = MAX_MODEL_DIR_LIGHTS;
+			MSG_WriteByte (cnt);
+			for (a = 0; a < cnt; a++)
+				MSG_WriteShort (to->model_lighting.light_indexes[a]);
+		}
+		else
+		{
+			int c=0, a;
+			for (a=0; a<to->model_lighting.num_dir_lights; a++)
+				c += (to->model_lighting.light_indexes[a] + 1) << (a * 10);
+			MSG_WriteLong(c);
+		}
 	}
 #endif
 }
@@ -571,7 +600,7 @@ static void SV_EmitPacketEntities (client_t *cl, const client_frame_t /*@null@*/
 	while (newindex < to->num_entities || oldindex < from_num_entities)
 	{
 		if (newindex >= to->num_entities)
-			newnum = 9999;
+			newnum = 0x7FFFFFFF;
 		else
 		{
 			newent = &cl->entities[(to->first_entity + newindex) % cl->num_entities];
@@ -579,7 +608,7 @@ static void SV_EmitPacketEntities (client_t *cl, const client_frame_t /*@null@*/
 		}
 
 		if (oldindex >= from_num_entities)
-			oldnum = 9999;
+			oldnum = 0x7FFFFFFF;
 		else
 		{
 			//Com_Printf ("server: its in old entities!\n");
@@ -724,35 +753,55 @@ static int SV_WritePlayerstateToClient (const client_frame_t /*@null@*/*from, cl
 		pflags |= PS_M_TYPE;
 
 	//r1
-	if (ps->pmove.origin[0] != ops->pmove.origin[0] || ps->pmove.origin[1] != ops->pmove.origin[1])
+	if (client->protocol == PROTOCOL_KPX)
 	{
-		if (!enhanced)
-			extraflags |= EPS_PMOVE_ORIGIN2;
-
-		pflags |= PS_M_ORIGIN;
-	}
-
-	if (ps->pmove.origin[2] != ops->pmove.origin[2])
-	{
-		if (!enhanced)
+		if (to->kpx_pm_origin[0] != (from ? from->kpx_pm_origin[0] : 0)
+			|| to->kpx_pm_origin[1] != (from ? from->kpx_pm_origin[1] : 0)
+			|| to->kpx_pm_origin[2] != (from ? from->kpx_pm_origin[2] : 0))
+		{
 			pflags |= PS_M_ORIGIN;
-		extraflags |= EPS_PMOVE_ORIGIN2;
-	}
-
-	//r1
-	if (ps->pmove.velocity[0] != ops->pmove.velocity[0] || ps->pmove.velocity[1] != ops->pmove.velocity[1])
-	{
-		if (!enhanced)
-			extraflags |= EPS_PMOVE_VELOCITY2;
-
-		pflags |= PS_M_VELOCITY;
-	}
-
-	if (ps->pmove.velocity[2] != ops->pmove.velocity[2])
-	{
-		if (!enhanced)
+			extraflags |= EPS_PMOVE_ORIGIN2;
+		}
+		if (to->kpx_pm_velocity[0] != (from ? from->kpx_pm_velocity[0] : 0)
+			|| to->kpx_pm_velocity[1] != (from ? from->kpx_pm_velocity[1] : 0)
+			|| to->kpx_pm_velocity[2] != (from ? from->kpx_pm_velocity[2] : 0))
+		{
 			pflags |= PS_M_VELOCITY;
-		extraflags |= EPS_PMOVE_VELOCITY2;
+			extraflags |= EPS_PMOVE_VELOCITY2;
+		}
+	}
+	else
+	{
+		if (ps->pmove.origin[0] != ops->pmove.origin[0] || ps->pmove.origin[1] != ops->pmove.origin[1])
+		{
+			if (!enhanced)
+				extraflags |= EPS_PMOVE_ORIGIN2;
+
+			pflags |= PS_M_ORIGIN;
+		}
+
+		if (ps->pmove.origin[2] != ops->pmove.origin[2])
+		{
+			if (!enhanced)
+				pflags |= PS_M_ORIGIN;
+			extraflags |= EPS_PMOVE_ORIGIN2;
+		}
+
+		//r1
+		if (ps->pmove.velocity[0] != ops->pmove.velocity[0] || ps->pmove.velocity[1] != ops->pmove.velocity[1])
+		{
+			if (!enhanced)
+				extraflags |= EPS_PMOVE_VELOCITY2;
+
+			pflags |= PS_M_VELOCITY;
+		}
+
+		if (ps->pmove.velocity[2] != ops->pmove.velocity[2])
+		{
+			if (!enhanced)
+				pflags |= PS_M_VELOCITY;
+			extraflags |= EPS_PMOVE_VELOCITY2;
+		}
 	}
 
 	if (ps->pmove.pm_time != ops->pmove.pm_time)
@@ -1029,31 +1078,55 @@ static int SV_WritePlayerstateToClient (const client_frame_t /*@null@*/*from, cl
 
 	if (pflags & PS_M_ORIGIN)
 	{
-		MSG_WriteShort (ps->pmove.origin[0]);
-		MSG_WriteShort (ps->pmove.origin[1]);
+		if (client->protocol == PROTOCOL_KPX)
+		{
+			MSG_WriteLong (to->kpx_pm_origin[0]);
+			MSG_WriteLong (to->kpx_pm_origin[1]);
+			MSG_WriteLong (to->kpx_pm_origin[2]);
+		}
+		else
+		{
+			MSG_WriteShort (ps->pmove.origin[0]);
+			MSG_WriteShort (ps->pmove.origin[1]);
+		}
 	}
 
 	//r1
-	if (extraflags & EPS_PMOVE_ORIGIN2)
-		MSG_WriteShort (ps->pmove.origin[2]);
+	if (client->protocol != PROTOCOL_KPX)
+	{
+		if (extraflags & EPS_PMOVE_ORIGIN2)
+			MSG_WriteShort (ps->pmove.origin[2]);
 #ifndef NPROFILE
-	else if (pflags & PS_M_ORIGIN)
-		svs.proto35BytesSaved += 2;
+		else if (pflags & PS_M_ORIGIN)
+			svs.proto35BytesSaved += 2;
 #endif
+	}
 
 	if (pflags & PS_M_VELOCITY)
 	{
-		MSG_WriteShort (ps->pmove.velocity[0]);
-		MSG_WriteShort (ps->pmove.velocity[1]);
+		if (client->protocol == PROTOCOL_KPX)
+		{
+			MSG_WriteLong (to->kpx_pm_velocity[0]);
+			MSG_WriteLong (to->kpx_pm_velocity[1]);
+			MSG_WriteLong (to->kpx_pm_velocity[2]);
+		}
+		else
+		{
+			MSG_WriteShort (ps->pmove.velocity[0]);
+			MSG_WriteShort (ps->pmove.velocity[1]);
+		}
 	}
 
 	//r1
-	if (extraflags & EPS_PMOVE_VELOCITY2)
-		MSG_WriteShort (ps->pmove.velocity[2]);
+	if (client->protocol != PROTOCOL_KPX)
+	{
+		if (extraflags & EPS_PMOVE_VELOCITY2)
+			MSG_WriteShort (ps->pmove.velocity[2]);
 #ifndef NPROFILE
-	else if (pflags & PS_M_VELOCITY)
-		svs.proto35BytesSaved += 2;
+		else if (pflags & PS_M_VELOCITY)
+			svs.proto35BytesSaved += 2;
 #endif
+	}
 
 	if (pflags & PS_M_TIME)
 		MSG_WriteByte (ps->pmove.pm_time);
@@ -1109,7 +1182,10 @@ static int SV_WritePlayerstateToClient (const client_frame_t /*@null@*/*from, cl
 
 	if (pflags & PS_WEAPONINDEX)
 	{
-		MSG_WriteByte (ps->gunindex);
+		if (client->protocol == PROTOCOL_KPX)
+			MSG_WriteShort (ps->gunindex);
+		else
+			MSG_WriteByte (ps->gunindex);
 #if KINGPIN
 		{
 			int i, c = 0;
@@ -1130,7 +1206,12 @@ static int SV_WritePlayerstateToClient (const client_frame_t /*@null@*/*from, cl
 						c2 |= 4;
 					MSG_WriteByte (c2);
 					if (c2 & 1)
-						MSG_WriteByte (ps->model_parts[i].modelindex);
+					{
+						if (client->protocol == PROTOCOL_KPX)
+							MSG_WriteShort (ps->model_parts[i].modelindex);
+						else
+							MSG_WriteByte (ps->model_parts[i].modelindex);
+					}
 					if (c2 & 2)
 						MSG_WriteByte (ps->model_parts[i].invisible_objects);
 					if (c2 & 4)
@@ -1154,7 +1235,10 @@ static int SV_WritePlayerstateToClient (const client_frame_t /*@null@*/*from, cl
 
 	if (pflags & PS_WEAPONFRAME)
 	{
-		MSG_WriteByte (ps->gunframe);
+		if (client->protocol == PROTOCOL_KPX)
+			MSG_WriteShort (ps->gunframe);
+		else
+			MSG_WriteByte (ps->gunframe);
 	}
 #ifndef NPROFILE
 	else if (extraflags & (EPS_GUNOFFSET | EPS_GUNANGLES))
@@ -1365,6 +1449,7 @@ void SV_WriteFrameToClient (client_t *client, sizebuf_t *msg)
 	client_frame_t		*frame, *oldframe;
 	int					lastframe, framenum;
 	int					extraDataIndex, extraflags, serverByteIndex;
+	int					prev_proto;
 
 	framenum = sv.randomframe;
 	framenum += sv.framenum / client->framediv; // MH: use client's framenum divisor
@@ -1459,6 +1544,9 @@ void SV_WriteFrameToClient (client_t *client, sizebuf_t *msg)
 	SZ_WriteByte (msg, frame->areabytes);
 	SZ_Write (msg, frame->areabits, frame->areabytes);
 
+	prev_proto = MSG_GetWriteProtocol ();
+	MSG_SetWriteProtocol (client->protocol);
+
 	// delta encode the playerstate
 	extraflags = SV_WritePlayerstateToClient (oldframe, frame, msg, client);
 
@@ -1480,6 +1568,7 @@ void SV_WriteFrameToClient (client_t *client, sizebuf_t *msg)
 
 	// delta encode the entities
 	SV_EmitPacketEntities (client, oldframe, frame, msg);
+	MSG_SetWriteProtocol (prev_proto);
 } 
 
 
@@ -1491,7 +1580,8 @@ Build a client frame structure
 =============================================================================
 */
 
-static byte		fatpvs[65536/8];	// 32767 is MAX_MAP_LEAFS
+static byte		*fatpvs;
+static int		fatpvs_cap;
 
 /*
 ============
@@ -1520,6 +1610,17 @@ static void SV_FatPVS (vec3_t org)
 	if (count < 1)
 		Com_Error (ERR_FATAL, "SV_FatPVS: count < 1");
 	longs = (CM_NumClusters+31)>>5;
+	if (longs < 1)
+		longs = 1;
+	if ((longs << 2) > fatpvs_cap)
+	{
+		int		newcap = (longs << 2);
+		byte	*p = (byte *)realloc (fatpvs, newcap);
+		if (!p)
+			Com_Error (ERR_FATAL, "SV_FatPVS: out of memory");
+		fatpvs = p;
+		fatpvs_cap = newcap;
+	}
 
 	// convert leafs to clusters
 	for (i=0 ; i<count ; i++)
@@ -1704,9 +1805,10 @@ void SV_BuildClientFrame (client_t *client)
 	frame->senttime = curtime; // save it for ping calc later (MH: using wall clock (not server time))
 
 	// find the client's PVS
-	for (i=0 ; i<3 ; i++)
 	{
-			org[i] = clent->client->ps.pmove.origin[i]*0.125f + clent->client->ps.viewoffset[i];
+		SV_GetClientPmoveEx (clent, frame->kpx_pm_origin, frame->kpx_pm_velocity);
+		for (i=0 ; i<3 ; i++)
+			org[i] = frame->kpx_pm_origin[i]*0.125f + clent->client->ps.viewoffset[i];
 	}
 
 	leafnum = CM_PointLeafnum (org);

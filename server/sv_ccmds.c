@@ -431,7 +431,18 @@ static void SV_WriteLevelFile (void)
 		Com_Printf ("Failed to open %s\n", LOG_GENERAL, name);
 		return;
 	}
-	fwrite (sv.configstrings, sizeof(sv.configstrings), 1, f);
+	if (sv.kpx_active)
+	{
+		int magic = ('S' << 24) | ('X' << 16) | ('P' << 8) | 'K'; /* "KPXS" */
+		int max_cs = sv.kpx_caps.max_configstrings;
+		fwrite (&magic, sizeof(magic), 1, f);
+		fwrite (&sv.kpx_caps, sizeof(sv.kpx_caps), 1, f);
+		fwrite (sv.configstrings, MAX_QPATH, (size_t)max_cs, f);
+	}
+	else
+	{
+		fwrite (sv.configstrings, MAX_QPATH, MAX_CONFIGSTRINGS, f);
+	}
 	CM_WritePortalState (f);
 	fclose (f);
 
@@ -449,6 +460,7 @@ void SV_ReadLevelFile (void)
 {
 	char	name[MAX_OSPATH];
 	FILE	*f;
+	int		magic = 0;
 
 	Com_DPrintf("SV_ReadLevelFile()\n");
 
@@ -459,7 +471,33 @@ void SV_ReadLevelFile (void)
 		Com_Printf ("Failed to open %s\n", LOG_GENERAL, name);
 		return;
 	}
-	FS_Read (sv.configstrings, sizeof(sv.configstrings), f);
+	if (sv.kpx_active)
+	{
+		kpx_caps_t	saved_caps;
+		int			read_cs;
+
+		if (fread (&magic, sizeof(magic), 1, f) != 1 || magic != (('S' << 24) | ('X' << 16) | ('P' << 8) | 'K'))
+		{
+			fclose (f);
+			Com_Error (ERR_DROP, "SV_ReadLevelFile: expected KPXS extended save header in %s", name);
+		}
+		if (fread (&saved_caps, sizeof(saved_caps), 1, f) != 1)
+		{
+			fclose (f);
+			Com_Error (ERR_DROP, "SV_ReadLevelFile: truncated KPXS header in %s", name);
+		}
+		read_cs = saved_caps.max_configstrings;
+		if (read_cs > sv.kpx_caps.max_configstrings)
+		{
+			fclose (f);
+			Com_Error (ERR_DROP, "SV_ReadLevelFile: save configstrings %i exceed active limit %i", read_cs, sv.kpx_caps.max_configstrings);
+		}
+		FS_Read (sv.configstrings, (size_t)read_cs * MAX_QPATH, f);
+	}
+	else
+	{
+		FS_Read (sv.configstrings, (size_t)MAX_CONFIGSTRINGS * MAX_QPATH, f);
+	}
 	CM_ReadPortalState (f);
 	fclose (f);
 
@@ -2631,7 +2669,9 @@ static void SV_ServerRecord_f (void)
 	//
 	// send the serverdata
 	MSG_BeginWriting (svc_serverdata);
-	MSG_WriteLong (PROTOCOL_ORIGINAL);
+	MSG_WriteLong (sv.kpx_active ? PROTOCOL_KPX : PROTOCOL_ORIGINAL);
+	if (sv.kpx_active)
+		KPX_WriteCaps (&sv.kpx_caps);
 	MSG_WriteLong (svs.spawncount);
 	// 2 means server demo
 	MSG_WriteByte (2);	// demos are always attract loops
@@ -2641,7 +2681,9 @@ static void SV_ServerRecord_f (void)
 	MSG_WriteString (sv.configstrings[CS_NAME]);
 	MSG_EndWriting (&buf);
 
-	for (i=0 ; i<MAX_CONFIGSTRINGS ; i++)
+	{
+		int max_cs = sv.kpx_active ? sv.kpx_caps.max_configstrings : MAX_CONFIGSTRINGS;
+		for (i=0 ; i<max_cs ; i++)
 		if (sv.configstrings[i][0])
 		{
 			MSG_BeginWriting (svc_configstring);
@@ -2654,6 +2696,7 @@ static void SV_ServerRecord_f (void)
 				return;
 			}
 		}
+	}
 
 	// write it to the demo file
 	Com_DPrintf ("signon message length: %i\n", buf.cursize);
@@ -2836,11 +2879,42 @@ void SV_WriteClientDemoServerData (client_t *cl)
 #endif
 
 	// configstrings
-	for (i=0 ; i<MAX_CONFIGSTRINGS ; i++)
 	{
-		if (sv.configstrings[i][0])
+		int max_cs = sv.kpx_active ? sv.kpx_caps.max_configstrings : MAX_CONFIGSTRINGS;
+		int max_edicts = sv.kpx_active ? (int)sv.kpx_caps.max_edicts : MAX_EDICTS;
+		int prev_proto;
+
+		for (i=0 ; i<max_cs ; i++)
 		{
-			if (buf.cursize + strlen (sv.configstrings[i]) + 32 > buf.maxsize)
+			if (sv.configstrings[i][0])
+			{
+				if (buf.cursize + strlen (sv.configstrings[i]) + 32 > buf.maxsize)
+				{	// write it out
+					len = LittleLong (buf.cursize);
+					fwrite (&len, 4, 1, cl->demofile);
+					fwrite (buf_data, buf.cursize, 1, cl->demofile);
+					buf.cursize = 0;
+				}
+
+				MSG_BeginWriting (svc_configstring);
+				MSG_WriteShort (i);
+				MSG_WriteString (sv.configstrings[i]);
+				MSG_EndWriting (&buf);
+			}
+
+		}
+
+		// baselines
+		prev_proto = MSG_GetWriteProtocol ();
+		MSG_SetWriteProtocol (cl->protocol);
+		memset (&nullstate, 0, sizeof(nullstate));
+		for (i=0; i<max_edicts ; i++)
+		{
+			ent = &cl->lastlines[i];
+			if (!ent->number)
+				continue;
+
+			if (buf.cursize + 64 > buf.maxsize)
 			{	// write it out
 				len = LittleLong (buf.cursize);
 				fwrite (&len, 4, 1, cl->demofile);
@@ -2848,37 +2922,15 @@ void SV_WriteClientDemoServerData (client_t *cl)
 				buf.cursize = 0;
 			}
 
-			MSG_BeginWriting (svc_configstring);
-			MSG_WriteShort (i);
-			MSG_WriteString (sv.configstrings[i]);
+			MSG_BeginWriting (svc_spawnbaseline);		
+#if KINGPIN
+			SV_WriteDeltaEntity (&null_entity_state, ent, true, true, false, 100);
+#else
+			SV_WriteDeltaEntity (&null_entity_state, ent, true, true, cl->protocol, cl->protocol_version);
+#endif
 			MSG_EndWriting (&buf);
 		}
-
-	}
-
-	// baselines
-	memset (&nullstate, 0, sizeof(nullstate));
-	for (i=0; i<MAX_EDICTS ; i++)
-	{
-		ent = &cl->lastlines[i];
-		if (!ent->number)
-			continue;
-
-		if (buf.cursize + 64 > buf.maxsize)
-		{	// write it out
-			len = LittleLong (buf.cursize);
-			fwrite (&len, 4, 1, cl->demofile);
-			fwrite (buf_data, buf.cursize, 1, cl->demofile);
-			buf.cursize = 0;
-		}
-
-		MSG_BeginWriting (svc_spawnbaseline);		
-#if KINGPIN
-		SV_WriteDeltaEntity (&null_entity_state, ent, true, true, false, 100);
-#else
-		SV_WriteDeltaEntity (&null_entity_state, ent, true, true, cl->protocol, cl->protocol_version);
-#endif
-		MSG_EndWriting (&buf);
+		MSG_SetWriteProtocol (prev_proto);
 	}
 
 	MSG_BeginWriting (svc_stufftext);

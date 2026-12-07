@@ -29,6 +29,41 @@ extern	time_t	server_start_time;
 server_static_t	svs;				// persistant server info
 server_t		sv;					// local server
 
+void SV_FreeLevelBuffers (void)
+{
+	free (sv.models);
+	sv.models = NULL;
+	free (sv.configstrings);
+	sv.configstrings = NULL;
+	sv.dlconfigstrings = NULL;
+	free (sv.kpx_baselines);
+	sv.kpx_baselines = NULL;
+}
+
+static void SV_AllocLevelBuffers (qboolean kpx_active)
+{
+	kpx_caps_t	caps;
+
+	SV_FreeLevelBuffers ();
+	if (kpx_active)
+		KPX_CapsInitExtended (&caps);
+	else
+		KPX_CapsInitStock (&caps);
+
+	sv.kpx_active = kpx_active;
+	sv.kpx_caps = caps;
+
+	sv.models = (struct cmodel_s **)calloc ((size_t)caps.max_models, sizeof(struct cmodel_s *));
+	sv.configstrings = (char (*)[MAX_QPATH])calloc ((size_t)(caps.max_configstrings + caps.max_images), MAX_QPATH);
+	sv.dlconfigstrings = sv.configstrings + caps.max_configstrings;
+
+	if (kpx_active)
+		sv.kpx_baselines = (entity_state_t *)calloc ((size_t)caps.max_edicts, sizeof(entity_state_t));
+
+	if (!sv.models || !sv.configstrings || (kpx_active && !sv.kpx_baselines))
+		Com_Error (ERR_FATAL, "SV_AllocLevelBuffers: out of memory");
+}
+
 /*
 ================
 SV_FindIndex
@@ -38,6 +73,15 @@ SV_FindIndex
 int SV_FindIndex (const char *name, int start, int maxIndex, qboolean create)
 {
 	int		i;
+	int		cs_sounds = sv.kpx_active ? sv.kpx_caps.cs_sounds : CS_SOUNDS;
+	int		cs_models = sv.kpx_active ? sv.kpx_caps.cs_models : CS_MODELS;
+	int		cs_items = sv.kpx_active ? sv.kpx_caps.cs_items : CS_ITEMS;
+	int		cs_images = sv.kpx_active ? sv.kpx_caps.cs_images : CS_IMAGES;
+	int		cs_lights = sv.kpx_active ? sv.kpx_caps.cs_lights : CS_LIGHTS;
+	int		cs_general = sv.kpx_active ? sv.kpx_caps.cs_general : CS_GENERAL;
+	int		max_sounds = sv.kpx_active ? (int)sv.kpx_caps.max_sounds : MAX_SOUNDS;
+	int		max_models = sv.kpx_active ? (int)sv.kpx_caps.max_models : MAX_MODELS;
+	int		max_images = sv.kpx_active ? (int)sv.kpx_caps.max_images : MAX_IMAGES;
 	
 	if (!name || !name[0])
 	{
@@ -69,27 +113,27 @@ int SV_FindIndex (const char *name, int start, int maxIndex, qboolean create)
 				Com_Printf ("failed.\n", LOG_SERVER|LOG_ERROR);
 			} else {
 				fprintf (cs, "configstring dump:\n\nCS_SOUNDS:\n");
-				for (i = CS_SOUNDS; i < CS_SOUNDS+MAX_SOUNDS; i++)
+				for (i = cs_sounds; i < cs_sounds+max_sounds; i++)
 					fprintf (cs, "%i: %s\n", i, sv.configstrings[i]);
 
 				fprintf (cs, "\nCS_MODELS:\n");
-				for (i = CS_MODELS; i < CS_MODELS+MAX_MODELS; i++)
+				for (i = cs_models; i < cs_models+max_models; i++)
 					fprintf (cs, "%i: %s\n", i, sv.configstrings[i]);
 
 				fprintf (cs, "\nCS_ITEMS:\n");
-				for (i = CS_ITEMS; i < CS_ITEMS+MAX_ITEMS; i++)
+				for (i = cs_items; i < cs_items+MAX_ITEMS; i++)
 					fprintf (cs, "%i: %s\n", i, sv.configstrings[i]);
 
 				fprintf (cs, "\nCS_IMAGES:\n");
-				for (i = CS_IMAGES; i < CS_IMAGES+MAX_IMAGES; i++)
+				for (i = cs_images; i < cs_images+max_images; i++)
 					fprintf (cs, "%i: %s\n", i, sv.configstrings[i]);
 
 				fprintf (cs, "\nCS_LIGHTS:\n");
-				for (i = CS_LIGHTS; i < CS_LIGHTS+MAX_LIGHTSTYLES; i++)
+				for (i = cs_lights; i < cs_lights+MAX_LIGHTSTYLES; i++)
 					fprintf (cs, "%i: %s\n", i, sv.configstrings[i]);
 
 				fprintf (cs, "\nCS_GENERAL:\n");
-				for (i = CS_GENERAL; i < CS_GENERAL+MAX_GENERAL; i++)
+				for (i = cs_general; i < cs_general+MAX_GENERAL; i++)
 					fprintf (cs, "%i: %s\n", i, sv.configstrings[i]);
 
 				fclose (cs);
@@ -168,10 +212,12 @@ static void DownloadIndex(const char *name)
 	if (FS_LoadFile(lwrname, NULL) > 0 && lastpakfile)
 		return;
 
-	for (i=0; i<MAX_IMAGES && sv.dlconfigstrings[i][0]; i++)
+	int max_dl = sv.kpx_active ? (int)sv.kpx_caps.max_images : MAX_IMAGES;
+
+	for (i=0; i<max_dl && sv.dlconfigstrings[i][0]; i++)
 		if (!strcmp(sv.dlconfigstrings[i], lwrname))
 			return;
-	if (i == MAX_IMAGES)
+	if (i == max_dl)
 	{
 		Com_Printf ("WARNING: Ran out of download configstrings while attempting to add '%s'\n", LOG_SERVER|LOG_WARNING, lwrname);
 		return;
@@ -183,26 +229,32 @@ static void DownloadIndex(const char *name)
 int EXPORT SV_ModelIndex (const char *name)
 {
 	char lwrname[MAX_QPATH];
+	int cs_models = sv.kpx_active ? sv.kpx_caps.cs_models : CS_MODELS;
+	int max_models = sv.kpx_active ? (int)sv.kpx_caps.max_models : MAX_MODELS;
 
 	if (!name || !name[0] || strlen(name) >= sizeof(sv.configstrings[0]))
 		return 0;
 	strcpy(lwrname, name);
 	Q_strlwr(lwrname);
+	if (sv.kpx_active && strcmp(lwrname, KPX_RESERVED_PLAYER_MODEL_NAME) == 0)
+		return KPX_RESERVED_PLAYER_MODEL_INDEX;
 
-	return SV_FindIndex (lwrname, CS_MODELS, MAX_MODELS, true);
+	return SV_FindIndex (lwrname, cs_models, max_models, true);
 }
 
 int EXPORT SV_SoundIndex (const char *name)
 {
 	char lwrname[MAX_QPATH];
 	int i;
+	int cs_sounds = sv.kpx_active ? sv.kpx_caps.cs_sounds : CS_SOUNDS;
+	int max_sounds = sv.kpx_active ? (int)sv.kpx_caps.max_sounds : MAX_SOUNDS;
 
 	if (!name || !name[0] || strlen(name) >= sizeof(lwrname))
 		return 0;
 	strcpy(lwrname, name);
 	Q_strlwr(lwrname);
 
-	i = SV_FindIndex (lwrname, CS_SOUNDS, MAX_SOUNDS, true);
+	i = SV_FindIndex (lwrname, cs_sounds, max_sounds, true);
 	if (i && lwrname[0] != '*')
 	{
 		char buf[MAX_QPATH + 1];
@@ -221,6 +273,8 @@ int EXPORT SV_ImageIndex (const char *name)
 {
 	char lwrname[MAX_QPATH];
 	int i;
+	int cs_images = sv.kpx_active ? sv.kpx_caps.cs_images : CS_IMAGES;
+	int max_images = sv.kpx_active ? (int)sv.kpx_caps.max_images : MAX_IMAGES;
 
 	if (!name || !name[0] || !strchr(name+1,'/') || strlen(name) >= sizeof(lwrname))
 		return 0;
@@ -229,7 +283,7 @@ int EXPORT SV_ImageIndex (const char *name)
 
 	// Kingpin always begins image files with "/pics/"
 	if (!strncmp(lwrname, "/pics/", 6))
-		i = SV_FindIndex (lwrname, CS_IMAGES, MAX_IMAGES, true);
+		i = SV_FindIndex (lwrname, cs_images, max_images, true);
 	else
 		i = 0;
 	DownloadIndex(lwrname[0] == '/' ? lwrname+1 : lwrname);
@@ -240,8 +294,11 @@ int	EXPORT SV_SkinIndex(int modelindex, const char *name)
 {
 	char lwrname[MAX_QPATH];
 	int i, len, len2;
+	int cs_models = sv.kpx_active ? sv.kpx_caps.cs_models : CS_MODELS;
+	int cs_modelskins = sv.kpx_active ? sv.kpx_caps.cs_modelskins : CS_MODELSKINS;
+	int max_models = sv.kpx_active ? (int)sv.kpx_caps.max_models : MAX_MODELS;
 
-	if ((uint32)modelindex >= MAX_MODELS)
+	if ((uint32)modelindex >= (uint32)max_models)
 		return 0;
 
 	len = strlen(name);
@@ -249,7 +306,7 @@ int	EXPORT SV_SkinIndex(int modelindex, const char *name)
 	{
 		if (sv_gamedebug->intvalue)
 		{
-			Com_Printf("GAME WARNING: skinindex: Abnormal skin length (%d) for model %s\n", LOG_WARNING | LOG_GAMEDEBUG | LOG_SERVER, len, sv.configstrings[CS_MODELS + modelindex]);
+			Com_Printf("GAME WARNING: skinindex: Abnormal skin length (%d) for model %s\n", LOG_WARNING | LOG_GAMEDEBUG | LOG_SERVER, len, sv.configstrings[cs_models + modelindex]);
 			if (sv_gamedebug->intvalue >= 3)
 				Sys_DebugBreak();
 		}
@@ -259,26 +316,26 @@ int	EXPORT SV_SkinIndex(int modelindex, const char *name)
 	strcpy(lwrname, name);
 	Q_strlwr(lwrname);
 
-	len2 = strlen(sv.configstrings[CS_MODELSKINS + modelindex]);
+	len2 = strlen(sv.configstrings[cs_modelskins + modelindex]);
 	for (i = 0; i < len2; i += len)
-		if (!strncmp(sv.configstrings[CS_MODELSKINS + modelindex] + i, lwrname, len))
+		if (!strncmp(sv.configstrings[cs_modelskins + modelindex] + i, lwrname, len))
 			return i;
 
 	if (len2 + len >= MAX_QPATH)
 	{
-		Com_Printf("GAME ERROR: skinindex: Too many skins for model %s\n", LOG_ERROR | LOG_GAMEDEBUG | LOG_SERVER, sv.configstrings[CS_MODELS + modelindex]);
+		Com_Printf("GAME ERROR: skinindex: Too many skins for model %s\n", LOG_ERROR | LOG_GAMEDEBUG | LOG_SERVER, sv.configstrings[cs_models + modelindex]);
 		if (sv_gamedebug->intvalue >= 2)
 			Sys_DebugBreak();
 		return 0;
 	}
 
-	strcpy(sv.configstrings[CS_MODELSKINS + modelindex] + len2, lwrname);
+	strcpy(sv.configstrings[cs_modelskins + modelindex] + len2, lwrname);
 
 	if (sv.state != ss_loading)
 	{
 		MSG_BeginWriting (svc_configstring);
-		MSG_WriteShort (CS_MODELSKINS + modelindex);
-		MSG_WriteString (sv.configstrings[CS_MODELSKINS + modelindex]);
+		MSG_WriteShort (cs_modelskins + modelindex);
+		MSG_WriteString (sv.configstrings[cs_modelskins + modelindex]);
 		MSG_WriteByte (len);
 		SV_Multicast (NULL, MULTICAST_ALL_R);
 	}
@@ -363,7 +420,7 @@ static void SV_SpawnServer (const char *server, const char *spawnpoint, server_s
 	int			i;
 	uint32		checksum;
 	char		*cmd;
-	char		playerskins[MAX_CLIENTS][MAX_QPATH];
+	char		playerskins[KPX_DEFAULT_MAX_CLIENTS][MAX_QPATH];
 
 #if KINGPIN
 	// clear download cache
@@ -432,10 +489,23 @@ static void SV_SpawnServer (const char *server, const char *spawnpoint, server_s
 	Com_SetServerState (sv.state);
 
 	// MH: retain player skins for downloads at start of new map
-	memcpy(playerskins, sv.configstrings[CS_PLAYERSKINS], sizeof(playerskins));
+	memset(playerskins, 0, sizeof(playerskins));
+	if (sv.configstrings)
+	{
+		int prev_ps = sv.kpx_active ? sv.kpx_caps.cs_playerskins : CS_PLAYERSKINS;
+		int prev_mc = sv.kpx_active ? (int)sv.kpx_caps.max_clients : MAX_CLIENTS;
+		if (prev_mc > KPX_DEFAULT_MAX_CLIENTS)
+			prev_mc = KPX_DEFAULT_MAX_CLIENTS;
+		memcpy(playerskins, sv.configstrings[prev_ps], (size_t)prev_mc * MAX_QPATH);
+	}
 
 	// wipe the entire per-level structure
+	SV_FreeLevelBuffers ();
 	memset (&sv, 0, sizeof(sv));
+	SV_AllocLevelBuffers (svs.kpx_game_ex);
+
+	if (sv.kpx_active && sv.kpx_caps.max_models > KPX_RESERVED_PLAYER_MODEL_INDEX)
+		strcpy (sv.configstrings[sv.kpx_caps.cs_models + KPX_RESERVED_PLAYER_MODEL_INDEX], KPX_RESERVED_PLAYER_MODEL_NAME);
 
 	//r1: randomize serverframe to thwart some map timers
 	if (sv_randomframe->intvalue)
@@ -468,17 +538,19 @@ static void SV_SpawnServer (const char *server, const char *spawnpoint, server_s
 	strcpy (sv.name, server);
 
 	// leave slots at start for clients only
-	for (i=0 ; i<maxclients->intvalue ; i++)
 	{
-		// needs to reconnect
-		if (svs.clients[i].state == cs_spawned)
-			svs.clients[i].state = cs_connected;
-		svs.clients[i].lastframe = -1;
-		svs.clients[i].packetCount = 0;
+		int cs_playerskins = sv.kpx_active ? sv.kpx_caps.cs_playerskins : CS_PLAYERSKINS;
+		for (i=0 ; i<maxclients->intvalue ; i++)
+		{
+			// needs to reconnect
+			if (svs.clients[i].state == cs_spawned)
+				svs.clients[i].state = cs_connected;
+			svs.clients[i].lastframe = -1;
+			svs.clients[i].packetCount = 0;
 
-		// MH: retain player skins for downloads at start of new map
-		if (svs.clients[i].state == cs_connected)
-			strcpy(sv.configstrings[CS_PLAYERSKINS + i], playerskins[i]);
+			// MH: retain player skins for downloads at start of new map
+			if (svs.clients[i].state == cs_connected && i < KPX_DEFAULT_MAX_CLIENTS)
+				strcpy(sv.configstrings[cs_playerskins + i], playerskins[i]);
 
 		// MH: clear layout message buffer
 		svs.clients[i].layout[0] = 0;
@@ -489,47 +561,54 @@ static void SV_SpawnServer (const char *server, const char *spawnpoint, server_s
 		// MH: reset command time measurement
 		svs.clients[i].lastcmd_time = 0;
 	}
+	}
 
 	//strcpy (sv.name, server);
 	//strcpy (sv.configstrings[CS_NAME], server);
 
-	if (serverstate != ss_game)
 	{
-		sv.models[1] = CM_LoadMap ("", false, &checksum);	// no real map
-	}
-	else
-	{
+		int cs_models = sv.kpx_active ? sv.kpx_caps.cs_models : CS_MODELS;
+		if (serverstate != ss_game)
+		{
+			sv.models[1] = CM_LoadMap ("", false, &checksum);	// no real map
+		}
+		else
+		{
 #if !KINGPIN
-		char	*p;
+			char	*p;
 #endif
-		Com_sprintf (sv.configstrings[CS_MODELS+1],sizeof(sv.configstrings[CS_MODELS+1]),
-			"maps/%s.bsp", server);
-		sv.models[1] = CM_LoadMap (sv.configstrings[CS_MODELS+1], false, &checksum);
+			Com_sprintf (sv.configstrings[cs_models+1],sizeof(sv.configstrings[0]),
+				"maps/%s.bsp", server);
+			sv.models[1] = CM_LoadMap (sv.configstrings[cs_models+1], false, &checksum);
 
-		//FUCKING HUGE AND UGLY hack to allow map overriding
-		strcpy (sv.configstrings[CS_MODELS+1], CM_MapName());
+			//FUCKING HUGE AND UGLY hack to allow map overriding
+			strcpy (sv.configstrings[cs_models+1], CM_MapName());
 #if !KINGPIN // MH: this code doesn't seem to be necessary?
-		strcpy (sv.name, CM_MapName() + 5);
-		p = strrchr(sv.name, '.');
-		if (!p)
-			Com_Error (ERR_DROP, "Aiee, sv.name is missing its period: %s", sv.name);
-		p[0] = 0;
+			strcpy (sv.name, CM_MapName() + 5);
+			p = strrchr(sv.name, '.');
+			if (!p)
+				Com_Error (ERR_DROP, "Aiee, sv.name is missing its period: %s", sv.name);
+			p[0] = 0;
 #endif
-	}
+		}
 
-	Com_sprintf (sv.configstrings[CS_MAPCHECKSUM],sizeof(sv.configstrings[CS_MAPCHECKSUM]),
-		"%i", checksum);
+		Com_sprintf (sv.configstrings[CS_MAPCHECKSUM],sizeof(sv.configstrings[0]),
+			"%i", checksum);
 
-	//
-	// clear physics interaction links
-	//
-	SV_ClearWorld ();
-	
-	for (i=1 ; i< CM_NumInlineModels ; i++)
-	{
-		Com_sprintf (sv.configstrings[CS_MODELS+1+i], sizeof(sv.configstrings[CS_MODELS+1+i]),
-			"*%i", i);
-		sv.models[i+1] = CM_InlineModel (sv.configstrings[CS_MODELS+1+i]);
+		//
+		// clear physics interaction links
+		//
+		SV_ClearWorld ();
+		
+		for (i=1 ; i< CM_NumInlineModels ; i++)
+		{
+			int slot = (sv.kpx_active && (i + 1) >= KPX_RESERVED_PLAYER_MODEL_INDEX) ? (i + 2) : (i + 1);
+			if (slot >= (int)sv.kpx_caps.max_models)
+				Com_Error (ERR_DROP, "SV_SpawnServer: inline brush model %i exceeds max_models %u", i, sv.kpx_caps.max_models);
+			Com_sprintf (sv.configstrings[cs_models+slot], sizeof(sv.configstrings[0]),
+				"*%i", i);
+			sv.models[slot] = CM_InlineModel (sv.configstrings[cs_models+slot]);
+		}
 	}
 
 	//
@@ -620,7 +699,7 @@ static void SV_SpawnServer (const char *server, const char *spawnpoint, server_s
 /*			{
 				// MH: make hi-res textures downloadable
 				extern int			numtexinfo;
-				extern mapsurface_t	map_surfaces[];
+				extern mapsurface_t	*map_surfaces;
 
 				for (i = 0; i < numtexinfo; i++)
 				{
