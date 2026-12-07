@@ -233,9 +233,19 @@ void SV_WriteDeltaEntity (const entity_state_t *from, const entity_state_t *to, 
 	}
 	else
 	{
+		int a;
 //		if (to->model_parts[3].modelindex == 255 || (from->model_parts[3].modelindex == 255 && to->model_parts[3].modelindex != from->model_parts[3].modelindex))
 		if (to->model_parts[3].modelindex != from->model_parts[3].modelindex)
 			bits |= U_PART3MODEL;
+		for (a=0; a<3; a++)
+		{
+			if (to->model_parts[a].invisible_objects != from->model_parts[a].invisible_objects ||
+				memcmp(&to->model_parts[a].skinnum, &from->model_parts[a].skinnum, sizeof(to->model_parts[a].skinnum)))
+			{
+				bits |= U_MODELPARTS;
+				break;
+			}
+		}
 	}
 #endif
 
@@ -365,16 +375,26 @@ void SV_WriteDeltaEntity (const entity_state_t *from, const entity_state_t *to, 
 	if (bits & U_MODELPARTS)
 	{
 		int a, c = 0;
-		for (a=0; a<MAX_MODEL_PARTS; a++)
-			if (memcmp(&to->model_parts[a], &from->model_parts[a], sizeof(to->model_parts[a])))
+		qboolean custom_player_parts = (to->modelindex == 255 && protocol_version >= 114);
+		int max_part = custom_player_parts ? 3 : MAX_MODEL_PARTS;
+		for (a=0; a<max_part; a++)
+		{
+			if (custom_player_parts)
+			{
+				if (to->model_parts[a].invisible_objects != from->model_parts[a].invisible_objects ||
+					memcmp(&to->model_parts[a].skinnum, &from->model_parts[a].skinnum, sizeof(to->model_parts[a].skinnum)))
+					c |= 1 << a;
+			}
+			else if (memcmp(&to->model_parts[a], &from->model_parts[a], sizeof(to->model_parts[a])))
 				c |= 1 << a;
+		}
 		MSG_WriteByte (c);
-		for (a=0; a<MAX_MODEL_PARTS; a++)
+		for (a=0; a<max_part; a++)
 		{
 			if (c&(1<<a))
 			{
 				int c2 = 0;
-				if (to->model_parts[a].modelindex != from->model_parts[a].modelindex)
+				if (!custom_player_parts && to->model_parts[a].modelindex != from->model_parts[a].modelindex)
 					c2 |= 1;
 				if (to->model_parts[a].invisible_objects != from->model_parts[a].invisible_objects)
 					c2 |= 2;
