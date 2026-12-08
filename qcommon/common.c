@@ -2242,11 +2242,6 @@ void *Z_Realloc (void *ptr, int size)
 {
 	zhead_t	*z;
 
-	z = ((zhead_t *)ptr) - 1;
-
-	if (z->magic != Z_MAGIC && z->magic != Z_MAGIC_DEBUG)
-		Com_Error (ERR_DIE, "Z_Realloc: bad magic");
-
 	//malloc can crash if negative size is passed, woops.
 	if (size < 0)
 		Com_Error (ERR_DIE, "Z_Realloc: Illegal allocation size of %d bytes from %p", size,
@@ -2257,6 +2252,14 @@ void *Z_Realloc (void *ptr, int size)
 #else
 		NULL);
 #endif
+
+	if (!ptr)
+		return Z_TagMalloc (size, 0);
+
+	z = ((zhead_t *)ptr) - 1;
+
+	if (z->magic != Z_MAGIC && z->magic != Z_MAGIC_DEBUG)
+		Com_Error (ERR_DIE, "Z_Realloc: bad magic");
 
 	size = size + sizeof(zhead_t);
 	z = realloc(z, size);
