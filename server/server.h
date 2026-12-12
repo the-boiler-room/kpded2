@@ -259,6 +259,8 @@ typedef struct client_s
 	qboolean		downloadpak;		// MH: download is a pak
 	qboolean		has_xdownload;		// MH: svc_xdownload is supported
 	qboolean		has_modstack;		// Joyeuse: client supports modstack & @moddir downloads
+	qboolean		has_vote_proto;		// KPX: client sent "vote=1"
+	qboolean		has_kpxopts;		// KPX: client sent "kpxopts=1" (synced server options & "\x7Fp" visuals)
 #else
 	//r1: compress downloads?
 	qboolean		downloadCompressed;
@@ -730,6 +732,12 @@ void SV_FlushRedirect (int sv_redirected, char *outputbuf);
 void SV_SendClientMessages (void);
 
 void EXPORT SV_Multicast (vec3_t /*@null@*/origin, multicast_t to);
+#if KINGPIN
+qboolean SV_IsKPXPatchMsg (const byte *data, int len);
+qboolean SV_ClientAcceptsKPXPatch (const client_t *cl);
+void SV_SendKPXOptionsToClient (client_t *cl);
+void SV_CheckKPXOptionsSync (void);
+#endif
 void EXPORT SV_StartSound (vec3_t origin, edict_t *entity, int channel,
 					int soundindex, float volume,
 					float attenuation, float timeofs);

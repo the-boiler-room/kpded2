@@ -1344,6 +1344,10 @@ void SV_ClientBegin (client_t *cl)
 	// call the game begin function
 	ge->ClientBegin (cl->edict);
 
+#if KINGPIN
+	SV_SendKPXOptionsToClient (cl);
+#endif
+
 	//r1: this is in bad place
 	//Cbuf_InsertFromDefer ();
 }
@@ -2061,7 +2065,7 @@ static void SV_BeginDownload_f(void)
 		if (!(allow_download_models->intvalue & DL_UDP))
 			valid = false;
 	}
-	else if (strncmp(relpath, "sound/", 6) == 0)
+	else if (strncmp(relpath, "sound/", 6) == 0 || strncmp(relpath, "music/", 6) == 0)
 	{
 		if (!(allow_download_sounds->intvalue & DL_UDP))
 			valid = false;
@@ -2361,7 +2365,7 @@ fail:
 	}
 
 	// MH: compress it if compression is available and the download is over 100KB and not a WAV/PNG
-	if (sv_compress_downloads->intvalue > 0 && sv_client->has_xdownload && sv_client->downloadsize - offset >= 100000 && !strstr(name, ".wav") && !strstr(name, ".png"))
+	if (sv_compress_downloads->intvalue > 0 && sv_client->has_xdownload && sv_client->downloadsize - offset >= 100000 && !strstr(name, ".wav") && !strstr(name, ".png") && !strstr(name, ".ogg") && !strstr(name, ".mp3"))
 	{
 		if (sv_compress_downloads->intvalue > Z_BEST_COMPRESSION)
 			Cvar_Set("sv_compress_downloads", va("%d", Z_BEST_COMPRESSION));

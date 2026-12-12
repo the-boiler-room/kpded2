@@ -571,6 +571,9 @@ void EXPORT SV_Multicast (vec3_t /*@null@*/ origin, multicast_t to)
 	int				j;
 	qboolean		reliable;
 	int				area1, area2;
+#if KINGPIN
+	qboolean		is_kpx_patch;
+#endif
 
 	reliable = false;
 
@@ -642,10 +645,17 @@ void EXPORT SV_Multicast (vec3_t /*@null@*/ origin, multicast_t to)
 	}
 
 	// send the data to all relevent clients
+#if KINGPIN
+	is_kpx_patch = SV_IsKPXPatchMsg (MSG_GetData (), MSG_GetLength ());
+#endif
 	for (j = 0, client = svs.clients; j < maxclients->intvalue; j++, client++)
 	{
 		if (client->state <= cs_zombie)
 			continue;
+#if KINGPIN
+		if (is_kpx_patch && !SV_ClientAcceptsKPXPatch (client))
+			continue;
+#endif
 		
 		if (
 				client->state != cs_spawned &&
@@ -717,6 +727,222 @@ void EXPORT SV_Multicast (vec3_t /*@null@*/ origin, multicast_t to)
 	MSG_FreeData();
 	//SV_CheckForOverflow();
 }
+
+#if KINGPIN
+typedef struct {
+	const char	*cvar;
+	const char	*stock_default;
+} kpx_sync_opt_t;
+
+static const kpx_sync_opt_t kpx_sync_opts[] = {
+	{ "sv_no_weapon_rng",       "0"  },
+	{ "sv_melee_balance",       "0"  },
+	{ "sv_visual_armor",        "0"  },
+	{ "sv_respawn_time",        "1"  },
+	{ "sv_item_timers",         "0"  },
+	{ "sv_respawn_armor",       "-1" },
+	{ "sv_respawn_health",      "-1" },
+	{ "sv_respawn_mods",        "-1" },
+	{ "sv_respawn_weapons",     "-1" },
+	{ "sv_respawn_ammo",        "-1" },
+	{ "sv_respawn_powerups",    "-1" },
+	{ "sv_activate_range",      "0"  },
+	{ "sv_melee_cone",          "0"  },
+	{ "sv_flame_hit",           "0"  },
+	{ "sv_magmod_drop_invuln",  "0"  },
+	{ "sv_persist_pistol_mods", "0"  },
+	{ "sv_allow_dm_entities",   "0"  },
+	{ "sv_dm_cutscenes",        "0"  },
+	{ "sv_fall_impact",         "0"  },
+	{ "bm_cash_transfer",       "0"  },
+	{ "bm_team_grenades",       "0"  },
+	{ "bm_cash_particles",      "0"  },
+	{ "bm_bag_return_near",     "0"  },
+	{ "bm_bag_return_auto",     "0"  },
+	{ "bm_team_softcoll",       "0"  },
+	{ "crash_quick_nade",       "0"  },
+	{ "crash_fast_equip",       "0"  },
+	{ "crash_nade_sync",        "0"  },
+	{ "crash_sniper_hs",        "0"  },
+	{ "crash_fix_corpses",      "0"  }
+};
+
+#define KPX_SYNC_OPT_COUNT ((int)(sizeof(kpx_sync_opts) / sizeof(kpx_sync_opts[0])))
+
+qboolean SV_IsKPXPatchMsg (const byte *data, int len)
+{
+	if (!data || len < 4)
+		return false;
+	return (data[0] == svc_stufftext && data[1] == 0x7f && data[2] == 'p' && data[3] == ' ') ? true : false;
+}
+
+qboolean SV_ClientAcceptsKPXPatch (const client_t *cl)
+{
+	if (!cl)
+		return false;
+	return (cl->has_kpxopts || cl->has_vote_proto || cl->protocol == PROTOCOL_KPX) ? true : false;
+}
+
+static void SV_GetKPXOptionValue (const kpx_sync_opt_t *opt, cvar_t *v, char *out, int out_size)
+{
+	const char	*src;
+	int			n = 0;
+
+	if (!out || out_size <= 0)
+		return;
+	src = (v && v->string && v->string[0]) ? v->string : opt->stock_default;
+	if (!src)
+		src = "0";
+	while (*src && n < out_size - 1)
+	{
+		unsigned char c = (unsigned char)*src++;
+		if (c == ';' || c == '\n' || c == '\r' || c == ' ' || c == '\t' || c == '"')
+			continue;
+		out[n++] = (char)c;
+	}
+	out[n] = 0;
+}
+
+static void SV_SendKPXOptsLine (client_t *cl, const char *line)
+{
+	if (!cl || !line || !line[0])
+		return;
+	MSG_BeginWriting (svc_stufftext);
+	MSG_WriteString (line);
+	SV_AddMessage (cl, true);
+}
+
+void SV_SendKPXOptionsToClient (client_t *cl)
+{
+	int		i, len;
+	char	line[280];
+
+	if (!cl || !cl->has_kpxopts)
+		return;
+
+	strcpy (line, "\x7fp opts ");
+	len = (int)strlen (line);
+
+	for (i = 0; i < KPX_SYNC_OPT_COUNT; i++)
+	{
+		cvar_t	*v = Cvar_FindVar (kpx_sync_opts[i].cvar);
+		char	val[32], pair[96];
+		int		plen;
+
+		SV_GetKPXOptionValue (&kpx_sync_opts[i], v, val, sizeof(val));
+		Com_sprintf (pair, sizeof(pair), "%s=%s;", kpx_sync_opts[i].cvar, val);
+		plen = (int)strlen (pair);
+		if (len + plen + 2 >= (int)sizeof(line))
+		{
+			line[len++] = '\n';
+			line[len] = 0;
+			SV_SendKPXOptsLine (cl, line);
+			strcpy (line, "\x7fp opts ");
+			len = (int)strlen (line);
+		}
+		memcpy (line + len, pair, (size_t)plen + 1);
+		len += plen;
+	}
+	if (len > 8)
+	{
+		line[len++] = '\n';
+		line[len] = 0;
+		SV_SendKPXOptsLine (cl, line);
+	}
+	SV_SendKPXOptsLine (cl, "\x7fp optsend\n");
+}
+
+void SV_CheckKPXOptionsSync (void)
+{
+	static char		s_last_vals[KPX_SYNC_OPT_COUNT][32];
+	static cvar_t	*s_opt_cvars[KPX_SYNC_OPT_COUNT];
+	static int		s_last_spawncount = -1;
+	int				i, j, len;
+	char			line[280];
+	qboolean		any_changed = false;
+	qboolean		have_kpx_client = false;
+
+	if (sv.state != ss_game)
+		return;
+
+	if (s_last_spawncount != svs.spawncount)
+	{
+		s_last_spawncount = svs.spawncount;
+		for (i = 0; i < KPX_SYNC_OPT_COUNT; i++)
+		{
+			if (!s_opt_cvars[i])
+				s_opt_cvars[i] = Cvar_FindVar (kpx_sync_opts[i].cvar);
+			SV_GetKPXOptionValue (&kpx_sync_opts[i], s_opt_cvars[i], s_last_vals[i], sizeof(s_last_vals[i]));
+		}
+		return;
+	}
+
+	for (j = 0; j < maxclients->intvalue; j++)
+	{
+		if (svs.clients[j].state == cs_spawned && svs.clients[j].has_kpxopts)
+		{
+			have_kpx_client = true;
+			break;
+		}
+	}
+
+	strcpy (line, "\x7fp opts ");
+	len = (int)strlen (line);
+
+	for (i = 0; i < KPX_SYNC_OPT_COUNT; i++)
+	{
+		char	val[32], pair[96];
+		int		plen;
+
+		if (!s_opt_cvars[i])
+			s_opt_cvars[i] = Cvar_FindVar (kpx_sync_opts[i].cvar);
+		SV_GetKPXOptionValue (&kpx_sync_opts[i], s_opt_cvars[i], val, sizeof(val));
+		if (strcmp (val, s_last_vals[i]) == 0)
+			continue;
+
+		strcpy (s_last_vals[i], val);
+		any_changed = true;
+		if (!have_kpx_client)
+			continue;
+
+		Com_sprintf (pair, sizeof(pair), "%s=%s;", kpx_sync_opts[i].cvar, val);
+		plen = (int)strlen (pair);
+		if (len + plen + 2 >= (int)sizeof(line))
+		{
+			line[len++] = '\n';
+			line[len] = 0;
+			for (j = 0; j < maxclients->intvalue; j++)
+			{
+				if (svs.clients[j].state == cs_spawned && svs.clients[j].has_kpxopts)
+					SV_SendKPXOptsLine (&svs.clients[j], line);
+			}
+			strcpy (line, "\x7fp opts ");
+			len = (int)strlen (line);
+		}
+		memcpy (line + len, pair, (size_t)plen + 1);
+		len += plen;
+	}
+
+	if (any_changed && have_kpx_client)
+	{
+		if (len > 8)
+		{
+			line[len++] = '\n';
+			line[len] = 0;
+			for (j = 0; j < maxclients->intvalue; j++)
+			{
+				if (svs.clients[j].state == cs_spawned && svs.clients[j].has_kpxopts)
+					SV_SendKPXOptsLine (&svs.clients[j], line);
+			}
+		}
+		for (j = 0; j < maxclients->intvalue; j++)
+		{
+			if (svs.clients[j].state == cs_spawned && svs.clients[j].has_kpxopts)
+				SV_SendKPXOptsLine (&svs.clients[j], "\x7fp optsend\n");
+		}
+	}
+}
+#endif
 
 
 /*  

@@ -1695,6 +1695,14 @@ gotnewcl:
 		{
 			newcl->has_modstack = true;
 		}
+		if (!strcmp(p, "vote=1"))
+		{
+			newcl->has_vote_proto = true;
+		}
+		if (!strcmp(p, "kpxopts=1"))
+		{
+			newcl->has_kpxopts = true;
+		}
 	}
 #endif
 
@@ -3192,6 +3200,10 @@ void SV_Frame (int msec)
 
 	// let everything in the world think and move
 	SV_RunGameFrame ();
+
+#if KINGPIN
+	SV_CheckKPXOptionsSync ();
+#endif
 
 	// check timeouts
 	SV_CheckTimeouts ();

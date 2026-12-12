@@ -220,6 +220,14 @@ void EXPORT PF_Unicast (edict_t *ent, qboolean reliable)
 			return;
 		}
 	}
+#if KINGPIN
+	if (SV_IsKPXPatchMsg (MSG_GetData (), MSG_GetLength ()) && !SV_ClientAcceptsKPXPatch (client))
+	{
+		MSG_FreeData ();
+		return;
+	}
+#endif
+
 	SV_AddMessage (client, reliable);
 }
 

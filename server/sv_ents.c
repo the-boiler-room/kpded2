@@ -524,7 +524,21 @@ void SV_WriteDeltaEntity (const entity_state_t *from, const entity_state_t *to, 
 
 #if KINGPIN
 	if (bits & U_SCALE)
-		MSG_WriteByte ((int)((to->scale + 1) * 127));
+	{
+		if (MSG_GetWriteProtocol () == PROTOCOL_KPX)
+		{
+			MSG_WriteFloat (to->scale);
+		}
+		else
+		{
+			int sb = (int)((to->scale + 1.0f) * 127.0f);
+			if (sb < 0)
+				sb = 0;
+			else if (sb > 255)
+				sb = 255;
+			MSG_WriteByte (sb);
+		}
+	}
 
 	if (bits & U_MODELLIGHT)
 	{
