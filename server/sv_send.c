@@ -738,6 +738,8 @@ static const kpx_sync_opt_t kpx_sync_opts[] = {
 	{ "sv_no_weapon_rng",       "0"  },
 	{ "sv_melee_balance",       "0"  },
 	{ "sv_visual_armor",        "0"  },
+	{ "sv_killer_armor",        "0"  },
+	{ "sv_killer_health",       "0"  },
 	{ "sv_respawn_time",        "1"  },
 	{ "sv_item_timers",         "0"  },
 	{ "sv_respawn_armor",       "-1" },
