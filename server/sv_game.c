@@ -261,6 +261,166 @@ void EXPORT PF_dprintf (const char *fmt, ...)
 }
 
 
+#if KINGPIN
+static void SV_DecodeArmorStat (int raw, const char *light_tag, const char *heavy_tag, const char **out_tag, int *out_val)
+{
+	*out_tag = NULL;
+	*out_val = 0;
+	if (raw > 0 && raw < 1024)
+	{
+		*out_tag = light_tag;
+		*out_val = raw;
+	}
+	else if (raw > 1024 && raw < 2000)
+	{
+		/* Ignore >= 2000 (e.g. MonkeyMod/Joybots 2023 spawn-invincibility HUD flash) */
+		*out_tag = heavy_tag;
+		*out_val = raw - 1024;
+	}
+}
+
+static void SV_EnrichKillerArmorMsg (edict_t *victim, int level, char *msg, size_t msg_size)
+{
+	cvar_t		*ka;
+	const char	*scan, *had = NULL, *p;
+	char		killer_name[64];
+	size_t		klen;
+	int			hp = 0, neg = 0, digits = 0, had_nl = 0;
+	int			i, mc, cs_ps;
+	edict_t		*killer = NULL;
+	const char	*htag, *btag, *ltag;
+	int			hval, bval, lval;
+	char		out[256];
+	size_t		pos;
+
+	if (!victim || !msg || !msg[0] || !ge || !ge->edicts || !maxclients)
+		return;
+	if ((level & 3) != PRINT_MEDIUM)
+		return;
+
+	ka = Cvar_FindVar ("sv_killer_armor");
+	if (!ka || ka->value == 0.0f)
+		return;
+
+	scan = msg;
+	while ((scan = strstr (scan, " had ")) != NULL)
+	{
+		had = scan;
+		scan += 5;
+	}
+	if (!had || had == msg)
+		return;
+
+	p = had + 5;
+	if (*p == '-')
+	{
+		neg = 1;
+		p++;
+	}
+	while (*p >= '0' && *p <= '9')
+	{
+		hp = hp * 10 + (*p - '0');
+		digits++;
+		p++;
+	}
+	if (digits == 0)
+		return;
+	if (neg)
+		hp = -hp;
+	if (strncmp (p, " health", 7) != 0)
+		return;
+	p += 7;
+	if (*p == '\n')
+	{
+		had_nl = 1;
+		p++;
+	}
+	if (*p != '\0')
+		return;
+
+	klen = (size_t)(had - msg);
+	if (klen == 0 || klen >= sizeof(killer_name))
+		return;
+	memcpy (killer_name, msg, klen);
+	killer_name[klen] = 0;
+
+	mc = maxclients->intvalue;
+	if (mc <= 0)
+		return;
+	cs_ps = sv.kpx_active ? (int)sv.kpx_caps.cs_playerskins : CS_PLAYERSKINS;
+
+	for (i = 0; i < mc && (i + 1) < ge->num_edicts; i++)
+	{
+		edict_t		*ke = EDICT_NUM (i + 1);
+		const char	*ps;
+		const char	*bs;
+		size_t		plen;
+
+		if (!ke->inuse || !ke->client || ke == victim)
+			continue;
+
+		if (sv.configstrings)
+		{
+			ps = sv.configstrings[cs_ps + i];
+			if (ps && ps[0])
+			{
+				bs = strchr (ps, '\\');
+				plen = bs ? (size_t)(bs - ps) : strlen (ps);
+				if (plen == klen && memcmp (ps, killer_name, klen) == 0)
+				{
+					killer = ke;
+					break;
+				}
+			}
+		}
+		if (svs.clients && svs.clients[i].state >= cs_connected
+			&& strcmp (svs.clients[i].name, killer_name) == 0)
+		{
+			killer = ke;
+			break;
+		}
+	}
+
+	if (!killer || !killer->client)
+		return;
+
+	SV_DecodeArmorStat (killer->client->ps.stats[STAT_ARMOR1], "LH", "HH", &htag, &hval);
+	SV_DecodeArmorStat (killer->client->ps.stats[STAT_ARMOR2], "LB", "HB", &btag, &bval);
+	SV_DecodeArmorStat (killer->client->ps.stats[STAT_ARMOR3], "LL", "HL", &ltag, &lval);
+	if (!htag && !btag && !ltag)
+		return;
+
+	Com_sprintf (out, sizeof(out), "%s had + %i", killer_name, hp);
+	if (htag)
+	{
+		pos = strlen (out);
+		Com_sprintf (out + pos, sizeof(out) - pos, "  %s %i", htag, hval);
+	}
+	if (btag)
+	{
+		pos = strlen (out);
+		Com_sprintf (out + pos, sizeof(out) - pos, "  %s %i", btag, bval);
+	}
+	if (ltag)
+	{
+		pos = strlen (out);
+		Com_sprintf (out + pos, sizeof(out) - pos, "  %s %i", ltag, lval);
+	}
+	if (had_nl)
+	{
+		pos = strlen (out);
+		if (pos + 2 <= sizeof(out))
+		{
+			out[pos] = '\n';
+			out[pos + 1] = 0;
+		}
+	}
+
+	if (strlen (out) < msg_size)
+		strcpy (msg, out);
+}
+#endif
+
 /*
 ===============
 PF_cprintf
@@ -321,6 +481,9 @@ void EXPORT PF_cprintf (edict_t *ent, int level, const char *fmt, ...)
 			return;
 		}
 
+#if KINGPIN
+		SV_EnrichKillerArmorMsg (ent, level, msg, sizeof(msg));
+#endif
 		SV_ClientPrintf (client, level, "%s", msg);
 	}
 	else
