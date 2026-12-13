@@ -2948,6 +2948,9 @@ static void SV_RunGameFrame (void)
 				Sys_DebugBreak ();
 			MSG_Clear ();
 		}
+#if KINGPIN
+		SV_ItemTimers_RunFrame ();
+#endif
 
 		// never get more than one tic behind
 		if (sv.time < svs.realtime)

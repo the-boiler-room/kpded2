@@ -737,7 +737,6 @@ typedef struct {
 static const kpx_sync_opt_t kpx_sync_opts[] = {
 	{ "sv_no_weapon_rng",       "0"  },
 	{ "sv_melee_balance",       "0"  },
-	{ "sv_visual_armor",        "0"  },
 	{ "sv_killer_armor",        "0"  },
 	{ "sv_killer_health",       "0"  },
 	{ "sv_respawn_time",        "1"  },
@@ -774,11 +773,23 @@ static const kpx_sync_opt_t kpx_sync_opts[] = {
 
 #define KPX_SYNC_OPT_COUNT ((int)(sizeof(kpx_sync_opts) / sizeof(kpx_sync_opts[0])))
 
+static void SV_ItemTimers_NoteDllNative (void);
+
 qboolean SV_IsKPXPatchMsg (const byte *data, int len)
 {
 	if (!data || len < 4)
 		return false;
-	return (data[0] == svc_stufftext && data[1] == 0x7f && data[2] == 'p' && data[3] == ' ') ? true : false;
+	if (data[0] == svc_stufftext && data[1] == 0x7f && data[2] == 'p' && data[3] == ' ')
+	{
+		if (len >= 8 && data[4] == 'i' && data[5] == 't' && data[6] == 'm'
+			&& (data[7] == ' ' || (len >= 9 && data[7] == 'c'
+				&& (data[8] == ' ' || data[8] == '\n' || data[8] == 0))))
+		{
+			SV_ItemTimers_NoteDllNative ();
+		}
+		return true;
+	}
+	return false;
 }
 
 qboolean SV_ClientAcceptsKPXPatch (const client_t *cl)
@@ -946,6 +957,343 @@ void SV_CheckKPXOptionsSync (void)
 				SV_SendKPXOptsLine (&svs.clients[j], "\x7fp optsend\n");
 		}
 	}
+}
+
+/*
+=================
+SV_ItemTimers_*
+
+Automatic server-side pickup respawn cooldown tracking for third-party / Joybots
+game DLLs that do not emit native "\x7Fp itm" / "\x7Fp itmc" sideband messages.
+Native KPX DLLs (main / mmod) flip s_itimer_dll_native via SV_IsKPXPatchMsg on
+their first itm/itmc send so they are never double-emitted.
+=================
+*/
+#define SV_ITEM_TRACK_MAX 4096
+
+typedef struct {
+	short	modelindex;
+	byte	state;		/* 0=untracked, 1=visible pickup, 2=active cooldown */
+	byte	cat;		/* 0=armor, 1=health, 2=mods, 3=weapons, 4=ammo, 5=powerups */
+	int		dur_ms;
+	int		end_time_ms;
+	vec3_t	origin;
+} sv_item_track_t;
+
+static sv_item_track_t	s_itimer_slots[SV_ITEM_TRACK_MAX];
+static int				s_itimer_hi = 0;
+static int				s_itimer_spawncount = -1;
+static qboolean			s_itimer_dll_native = false;
+static qboolean			s_itimer_prev_on = false;
+
+static void SV_ItemTimers_NoteDllNative (void)
+{
+	if (!s_itimer_dll_native)
+	{
+		s_itimer_dll_native = true;
+		if (s_itimer_hi > 0)
+		{
+			memset (s_itimer_slots, 0, sizeof(s_itimer_slots[0]) * (size_t)(s_itimer_hi + 1));
+			s_itimer_hi = 0;
+		}
+	}
+}
+
+static qboolean SV_HasPrefixCI (const char *s, const char *prefix)
+{
+	if (!s || !prefix)
+		return false;
+	while (*prefix)
+	{
+		unsigned char a = (unsigned char)*s++;
+		unsigned char b = (unsigned char)*prefix++;
+		if (a == '\\')
+			a = '/';
+		if (a >= 'A' && a <= 'Z')
+			a = (unsigned char)(a - 'A' + 'a');
+		if (a != b)
+			return false;
+	}
+	return true;
+}
+
+static qboolean SV_ClassifyPickupModel (const char *model, int *out_cat, int *out_delay_ms)
+{
+	if (!model || !model[0])
+		return false;
+	while (*model == '/' || *model == '\\')
+		model++;
+
+	/* 0: Armor (45s stock) */
+	if (SV_HasPrefixCI (model, "models/pu_icon/armor"))
+	{
+		*out_cat = 0;
+		*out_delay_ms = 45000;
+		return true;
+	}
+
+	/* 1: Health (30s stock; megahealth 25s estimate, auto-clears on respawn) */
+	if (SV_HasPrefixCI (model, "models/pu_icon/health")
+		|| SV_HasPrefixCI (model, "models/items/healing/"))
+	{
+		*out_cat = 1;
+		*out_delay_ms = 30000;
+		return true;
+	}
+	if (SV_HasPrefixCI (model, "models/items/mega_h/"))
+	{
+		*out_cat = 1;
+		*out_delay_ms = 25000;
+		return true;
+	}
+
+	/* 2: Weapon/Pistol Mods (30s stock) */
+	if (SV_HasPrefixCI (model, "models/pu_icon/coolmod/")
+		|| SV_HasPrefixCI (model, "models/pu_icon/modcool/")
+		|| SV_HasPrefixCI (model, "models/pu_icon/ro_fire_mod/")
+		|| SV_HasPrefixCI (model, "models/pu_icon/reload_mod/")
+		|| SV_HasPrefixCI (model, "models/pu_icon/magmod/"))
+	{
+		*out_cat = 2;
+		*out_delay_ms = 30000;
+		return true;
+	}
+
+	/* 3: Weapons (30s stock; excludes thrown grenades and v_* viewmodels) */
+	if (SV_HasPrefixCI (model, "models/weapons/g_")
+		|| SV_HasPrefixCI (model, "models/weapons/e_")
+		|| SV_HasPrefixCI (model, "models/weapons/silencer_mdx/")
+		|| SV_HasPrefixCI (model, "models/weapons/blakjak/")
+		|| SV_HasPrefixCI (model, "models/pu_icon/flame_shell/"))
+	{
+		*out_cat = 3;
+		*out_delay_ms = 30000;
+		return true;
+	}
+
+	/* 4: Ammo (30s stock) */
+	if (SV_HasPrefixCI (model, "models/pu_icon/grenade/")
+		|| SV_HasPrefixCI (model, "models/pu_icon/shotgun_shell/")
+		|| SV_HasPrefixCI (model, "models/pu_icon/pclip/")
+		|| SV_HasPrefixCI (model, "models/pu_icon/rocket/")
+		|| SV_HasPrefixCI (model, "models/pu_icon/hmgclip/")
+		|| SV_HasPrefixCI (model, "models/pu_icon/tgclip/")
+		|| SV_HasPrefixCI (model, "models/pu_icon/flametank/"))
+	{
+		*out_cat = 4;
+		*out_delay_ms = 30000;
+		return true;
+	}
+
+	/* 5: Powerups (stock quantity: adrenaline 60s, ammo pack 180s, flashlight 30s) */
+	if (SV_HasPrefixCI (model, "models/pu_icon/adrenaline/")
+		|| SV_HasPrefixCI (model, "models/pu_icon/head/"))
+	{
+		*out_cat = 5;
+		*out_delay_ms = 60000;
+		return true;
+	}
+	if (SV_HasPrefixCI (model, "models/pu_icon/backpack/"))
+	{
+		*out_cat = 5;
+		*out_delay_ms = 180000;
+		return true;
+	}
+	if (SV_HasPrefixCI (model, "models/pu_icon/f_light/")
+		|| SV_HasPrefixCI (model, "models/items/misc/jetpack/"))
+	{
+		*out_cat = 5;
+		*out_delay_ms = 30000;
+		return true;
+	}
+
+	return false;
+}
+
+static void SV_ItemTimers_SendAll (const char *line)
+{
+	int	j, max_cl;
+
+	if (!svs.clients || !maxclients || !line || !line[0])
+		return;
+	max_cl = maxclients->intvalue;
+	for (j = 0; j < max_cl; j++)
+	{
+		if (svs.clients[j].state == cs_spawned && SV_ClientAcceptsKPXPatch (&svs.clients[j]))
+			SV_SendKPXOptsLine (&svs.clients[j], line);
+	}
+}
+
+void SV_ItemTimers_Reset (void)
+{
+	if (s_itimer_hi > 0)
+	{
+		memset (s_itimer_slots, 0, sizeof(s_itimer_slots[0]) * (size_t)(s_itimer_hi + 1));
+		s_itimer_hi = 0;
+	}
+	else
+		memset (s_itimer_slots, 0, sizeof(s_itimer_slots[0]));
+	s_itimer_spawncount = svs.spawncount;
+	s_itimer_dll_native = false;
+	s_itimer_prev_on = false;
+}
+
+void SV_ItemTimers_SyncClient (client_t *cl)
+{
+	int		e, now_ms;
+	char	cmd[128];
+
+	if (!cl || !SV_ClientAcceptsKPXPatch (cl))
+		return;
+	if (sv.state != ss_game || s_itimer_dll_native)
+		return;
+	if (Cvar_VariableValue ("deathmatch") == 0.0f || Cvar_VariableValue ("sv_item_timers") == 0.0f)
+		return;
+
+	now_ms = (int)sv.time;
+	for (e = 1; e <= s_itimer_hi; e++)
+	{
+		sv_item_track_t	*slot = &s_itimer_slots[e];
+		int				rem_ms;
+
+		if (slot->state != 2)
+			continue;
+		rem_ms = slot->end_time_ms - now_ms;
+		if (rem_ms <= 50)
+			continue;
+		Com_sprintf (cmd, sizeof(cmd), "\x7Fp itm %i %.1f %.1f %.1f %i %i\n",
+			e, slot->origin[0], slot->origin[1], slot->origin[2], rem_ms, (int)slot->cat);
+		SV_SendKPXOptsLine (cl, cmd);
+	}
+}
+
+void SV_ItemTimers_RunFrame (void)
+{
+	int			e, max_cl, max_e, cs_models, max_models, now_ms, new_hi;
+	qboolean	timers_on;
+	char		cmd[128];
+
+	if (sv.state != ss_game || !ge || !ge->edicts || !sv.configstrings || !maxclients)
+		return;
+	if (s_itimer_spawncount != svs.spawncount)
+		SV_ItemTimers_Reset ();
+	if (s_itimer_dll_native)
+		return;
+	if (Cvar_VariableValue ("deathmatch") == 0.0f)
+		return;
+
+	timers_on = (Cvar_VariableValue ("sv_item_timers") != 0.0f) ? true : false;
+	if (timers_on != s_itimer_prev_on)
+	{
+		s_itimer_prev_on = timers_on;
+		if (!timers_on)
+		{
+			SV_ItemTimers_SendAll ("\x7Fp itmc\n");
+		}
+		else if (svs.clients)
+		{
+			int j;
+			max_cl = maxclients->intvalue;
+			for (j = 0; j < max_cl; j++)
+			{
+				if (svs.clients[j].state == cs_spawned)
+					SV_ItemTimers_SyncClient (&svs.clients[j]);
+			}
+		}
+	}
+
+	max_cl = maxclients->intvalue;
+	if (max_cl < 0)
+		max_cl = 0;
+	max_e = ge->num_edicts;
+	if (max_e > SV_ITEM_TRACK_MAX)
+		max_e = SV_ITEM_TRACK_MAX;
+
+	cs_models = sv.kpx_active ? (int)sv.kpx_caps.cs_models : CS_MODELS;
+	max_models = sv.kpx_active ? (int)sv.kpx_caps.max_models : MAX_MODELS;
+	now_ms = (int)sv.time;
+	new_hi = 0;
+
+	/* Cancel any tracked slots that fell beyond current ge->num_edicts */
+	for (e = max_e; e <= s_itimer_hi; e++)
+	{
+		if (s_itimer_slots[e].state == 2 && timers_on)
+		{
+			Com_sprintf (cmd, sizeof(cmd), "\x7Fp itmc %i\n", e);
+			SV_ItemTimers_SendAll (cmd);
+		}
+		s_itimer_slots[e].state = 0;
+	}
+
+	for (e = max_cl + 1; e < max_e; e++)
+	{
+		edict_t			*ent = EDICT_NUM (e);
+		sv_item_track_t	*slot = &s_itimer_slots[e];
+		int				m = ent->s.modelindex;
+		int				cat, delay_ms;
+
+		if (ent->inuse && !(ent->svflags & SVF_NOCLIENT) && ent->solid == SOLID_TRIGGER
+			&& m > 1 && m < max_models
+			&& SV_ClassifyPickupModel (sv.configstrings[cs_models + m], &cat, &delay_ms))
+		{
+			if (slot->state == 2 && timers_on)
+			{
+				Com_sprintf (cmd, sizeof(cmd), "\x7Fp itmc %i\n", e);
+				SV_ItemTimers_SendAll (cmd);
+			}
+			slot->state = 1;
+			slot->modelindex = (short)m;
+			slot->cat = (byte)cat;
+			slot->dur_ms = delay_ms;
+			VectorCopy (ent->s.origin, slot->origin);
+			new_hi = e;
+			continue;
+		}
+
+		if (slot->state == 1)
+		{
+			/* Permanent world pickup picked up -> SetRespawn sets SVF_NOCLIENT + SOLID_NOT while staying inuse.
+			 * Dropped items call G_FreeEdict (!ent->inuse) so they never trigger a cooldown wheel. */
+			if (ent->inuse && (ent->svflags & SVF_NOCLIENT) && ent->solid == SOLID_NOT
+				&& m == slot->modelindex)
+			{
+				slot->state = 2;
+				slot->end_time_ms = now_ms + slot->dur_ms;
+				VectorCopy (ent->s.origin, slot->origin);
+				if (timers_on)
+				{
+					Com_sprintf (cmd, sizeof(cmd), "\x7Fp itm %i %.1f %.1f %.1f %i %i\n",
+						e, slot->origin[0], slot->origin[1], slot->origin[2],
+						slot->dur_ms, (int)slot->cat);
+					SV_ItemTimers_SendAll (cmd);
+				}
+				new_hi = e;
+			}
+			else
+			{
+				slot->state = 0;
+			}
+		}
+		else if (slot->state == 2)
+		{
+			if (!ent->inuse || m != slot->modelindex || !(ent->svflags & SVF_NOCLIENT)
+				|| (slot->end_time_ms - now_ms) <= 0)
+			{
+				if (timers_on)
+				{
+					Com_sprintf (cmd, sizeof(cmd), "\x7Fp itmc %i\n", e);
+					SV_ItemTimers_SendAll (cmd);
+				}
+				slot->state = 0;
+			}
+			else
+			{
+				new_hi = e;
+			}
+		}
+	}
+
+	s_itimer_hi = new_hi;
 }
 #endif
 

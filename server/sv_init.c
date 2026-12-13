@@ -837,6 +837,9 @@ static void SV_SpawnServer (const char *server, const char *spawnpoint, server_s
 		while (p = strstr(p, "\"weapon_barmachinegun\""))
 			memcpy(p, "\"weapon_flamethrower\" ", 22);
 #endif
+#if KINGPIN
+		SV_ItemTimers_Reset ();
+#endif
 		ge->SpawnEntities ( sv.name, entities, spawnpoint );
 
 		//r1ch: override what the game dll may or may not have set for this with the true value
@@ -900,6 +903,10 @@ static void SV_SpawnServer (const char *server, const char *spawnpoint, server_s
 	// all precaches are complete
 	sv.state = serverstate;
 	Com_SetServerState (sv.state);
+#if KINGPIN
+	if (sv.state == ss_game)
+		SV_ItemTimers_RunFrame ();
+#endif
 	
 	// create a baseline for more efficient communications
 

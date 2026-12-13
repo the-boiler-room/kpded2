@@ -1805,6 +1805,7 @@ static qboolean SV_CheckPlayerVisible(vec3_t start, const edict_t *ent, qboolean
 #define RF2_TEAM2				(1 << 27)
 #endif
 
+#ifdef KPX_ENABLE_VISUAL_ARMOR
 static unsigned int SV_ArmorWearCodeFromStat (int raw)
 {
 	int	v, base;
@@ -1829,6 +1830,7 @@ static unsigned int SV_ArmorWearCodeFromStat (int raw)
 		return (unsigned int)(base + 1);
 	return (unsigned int)(base + 2);
 }
+#endif
 
 static int SV_TeamFromSkinString (const char *skin_cs)
 {
@@ -1949,7 +1951,9 @@ void SV_BuildClientFrame (client_t *client)
 			? (Cvar_VariableValue ("crash_team_outline") != 0.0f)
 			: (Cvar_VariableValue ("sv_team_outline") != 0.0f);
 #if KINGPIN
+#ifdef KPX_ENABLE_VISUAL_ARMOR
 		qboolean visual_armor_on = (Cvar_VariableValue ("sv_visual_armor") != 0.0f) ? true : false;
+#endif
 		qboolean teamplay_on = (!is_crash_srv && Cvar_VariableValue ("teamplay") != 0.0f) ? true : false;
 		int max_cl = maxclients->intvalue;
 		int cs_ps = sv.kpx_active ? (int)sv.kpx_caps.cs_playerskins : CS_PLAYERSKINS;
@@ -2150,12 +2154,13 @@ void SV_BuildClientFrame (client_t *client)
 		*state = ent->s;
 
 #if KINGPIN
-		/* KPX: automatic server-side visual armor & team-bit fallback for 3rd-party / Joybots game DLLs
-		 * that populate ps.stats[STAT_ARMOR1..3] but do not write RF2_ARMOR_* / RF2_TEAM* bits. */
+		/* KPX: automatic server-side team-bit (and optional visual armor) fallback for 3rd-party / Joybots game DLLs
+		 * that do not write RF2_TEAM* (or RF2_ARMOR_*) bits. */
 		if (visible && e >= 1 && e <= max_cl && ent->inuse && ent->client
 			&& ent->client->ps.stats[STAT_HEALTH] > 0
 			&& (state->modelindex == 255 || state->num_parts > 0))
 		{
+#ifdef KPX_ENABLE_VISUAL_ARMOR
 			if (visual_armor_on
 				&& (state->renderfx2 & (RF2_ARMOR_HEAD_MASK | RF2_ARMOR_BODY_MASK | RF2_ARMOR_LEGS_MASK)) == 0)
 			{
@@ -2170,6 +2175,7 @@ void SV_BuildClientFrame (client_t *client)
 						| (al << RF2_ARMOR_LEGS_SHIFT);
 				}
 			}
+#endif
 			if (teamplay_on && (state->renderfx2 & (RF2_TEAM1 | RF2_TEAM2)) == 0)
 			{
 				int t = 0;

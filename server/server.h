@@ -737,6 +737,9 @@ qboolean SV_IsKPXPatchMsg (const byte *data, int len);
 qboolean SV_ClientAcceptsKPXPatch (const client_t *cl);
 void SV_SendKPXOptionsToClient (client_t *cl);
 void SV_CheckKPXOptionsSync (void);
+void SV_ItemTimers_Reset (void);
+void SV_ItemTimers_RunFrame (void);
+void SV_ItemTimers_SyncClient (client_t *cl);
 #endif
 void EXPORT SV_StartSound (vec3_t origin, edict_t *entity, int channel,
 					int soundindex, float volume,

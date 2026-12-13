@@ -1346,6 +1346,7 @@ void SV_ClientBegin (client_t *cl)
 
 #if KINGPIN
 	SV_SendKPXOptionsToClient (cl);
+	SV_ItemTimers_SyncClient (cl);
 #endif
 
 	//r1: this is in bad place
