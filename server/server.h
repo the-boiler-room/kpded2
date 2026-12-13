@@ -950,6 +950,7 @@ extern cvar_t	*g_features;
 #if KINGPIN
 extern cvar_t	*sv_modstack_notice;
 extern cvar_t	*sv_ragdoll_tuning;
+extern cvar_t	*sv_require_kpx;
 #endif
 
 // server is able to read clientNum field from gclient_s struct and hide appropriate entity from client

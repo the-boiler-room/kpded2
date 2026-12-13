@@ -55,6 +55,7 @@ cvar_t	*allow_download_pics;
 cvar_t	*allow_download_paks;
 cvar_t	*sv_modstack_notice;
 cvar_t	*sv_ragdoll_tuning;
+cvar_t	*sv_require_kpx;
 #else
 cvar_t	*allow_download_textures;
 cvar_t	*allow_download_others;
@@ -1186,6 +1187,24 @@ static void SVC_DirectConnect (void)
 			return;
 		}
 		protocol = PROTOCOL_KPX;
+	}
+	else if (sv_require_kpx && sv_require_kpx->value != 0.0f)
+	{
+		if (protocol != PROTOCOL_ORIGINAL && protocol != PROTOCOL_KPX)
+		{
+			Netchan_OutOfBandPrint (NS_SERVER, adr, "print\nYou need Kingpin to play on this server.\n");
+			Com_DPrintf ("    rejected connect from protocol %i\n", protocol);
+			return;
+		}
+		if (protocol != PROTOCOL_KPX && !kpx_requested)
+		{
+			Netchan_OutOfBandPrint (NS_SERVER, adr,
+				"print\nThis server requires Full KPX to play.\nGet KPX at %s (or select the Full KPX preset in the KPX launcher).\n",
+				KPX_UPDATE_SITE_URL);
+			Com_DPrintf ("    rejected non-Full-KPX client (sv_require_kpx)\n");
+			return;
+		}
+		protocol = PROTOCOL_ORIGINAL;
 	}
 	else if (protocol != PROTOCOL_ORIGINAL)
 	{
@@ -3998,6 +4017,9 @@ void SV_Init (void)
 
 	sv_ragdoll_tuning = Cvar_Get ("sv_ragdoll_tuning", "", CVAR_SERVERINFO);
 	sv_ragdoll_tuning->help = "Optional ragdoll tuning preset path (.rgt) advertised to Joyeuse clients. Default empty.\n";
+
+	sv_require_kpx = Cvar_Get ("sv_require_kpx", "0", CVAR_SERVERINFO | CVAR_ARCHIVE);
+	sv_require_kpx->help = "Require connecting clients to run Full KPX without forcing Protocol 33. Default 0.\n";
 
 	SV_PluginInitCvars ();
 #endif

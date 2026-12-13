@@ -11,6 +11,7 @@
 #define GAME_API_VERSION_KPX            4
 #define KPX_CAPS_VERSION                1
 #define KPX_VERSION_STR                 "0.4.21"
+#define KPX_UPDATE_SITE_URL             "https://theboilerroom.party/"
 
 #ifndef MAX_MSGLEN
 #define KPX_STOCK_MAX_MSGLEN            1400
