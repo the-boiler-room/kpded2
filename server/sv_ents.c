@@ -1790,6 +1790,77 @@ static qboolean SV_CheckPlayerVisible(vec3_t start, const edict_t *ent, qboolean
 	return false;
 }
 
+#if KINGPIN
+#ifndef RF2_ARMOR_MASK
+#define RF2_ARMOR_MASK			7
+#define RF2_ARMOR_HEAD_SHIFT	17
+#define RF2_ARMOR_HEAD_MASK		(RF2_ARMOR_MASK << RF2_ARMOR_HEAD_SHIFT)
+#define RF2_ARMOR_BODY_SHIFT	20
+#define RF2_ARMOR_BODY_MASK		(RF2_ARMOR_MASK << RF2_ARMOR_BODY_SHIFT)
+#define RF2_ARMOR_LEGS_SHIFT	23
+#define RF2_ARMOR_LEGS_MASK		(RF2_ARMOR_MASK << RF2_ARMOR_LEGS_SHIFT)
+#endif
+#ifndef RF2_TEAM1
+#define RF2_TEAM1				(1 << 26)
+#define RF2_TEAM2				(1 << 27)
+#endif
+
+static unsigned int SV_ArmorWearCodeFromStat (int raw)
+{
+	int	v, base;
+
+	if (raw > 0 && raw < 1024)
+	{
+		v = raw;
+		base = 1;
+	}
+	else if (raw > 1024 && raw < 2000)
+	{
+		/* Ignore >= 2000 (e.g. MonkeyMod/Joybots 2023 spawn-invincibility HUD flash) */
+		v = raw - 1024;
+		base = 4;
+	}
+	else
+		return 0;
+
+	if (v >= 67)
+		return (unsigned int)base;
+	if (v >= 34)
+		return (unsigned int)(base + 1);
+	return (unsigned int)(base + 2);
+}
+
+static int SV_TeamFromSkinString (const char *skin_cs)
+{
+	const char	*p, *slash;
+	const char	*body, *legs;
+
+	if (!skin_cs || !skin_cs[0])
+		return 0;
+	p = strchr (skin_cs, '\\');
+	if (!p)
+		return 0;
+	slash = strchr (p + 1, '/');
+	if (!slash || strlen (slash) < 12)
+		return 0;
+
+	body = slash + 5;
+	legs = slash + 9;
+
+	if (legs[0] == '0' && legs[1] == '5' && legs[2] >= '6' && legs[2] <= '8')
+		return 1;
+	if (legs[0] == '0' && legs[1] == '3' && legs[2] >= '0' && legs[2] <= '3')
+		return 2;
+	if (body[0] == '0' && body[1] == '5' && body[2] >= '6' && body[2] <= '8')
+		return 1;
+	if (body[0] == '0' && body[1] == '9' && body[2] == '1')
+		return 1;
+	if (body[0] == '0' && body[1] == '3' && (body[2] == '0' || body[2] == '1' || body[2] == '2' || body[2] == '5'))
+		return 2;
+	return 0;
+}
+#endif
+
 /*
 =============
 SV_BuildClientFrame
@@ -1877,6 +1948,12 @@ void SV_BuildClientFrame (client_t *client)
 		qboolean team_outline_pvs = is_crash_srv
 			? (Cvar_VariableValue ("crash_team_outline") != 0.0f)
 			: (Cvar_VariableValue ("sv_team_outline") != 0.0f);
+#if KINGPIN
+		qboolean visual_armor_on = (Cvar_VariableValue ("sv_visual_armor") != 0.0f) ? true : false;
+		qboolean teamplay_on = (!is_crash_srv && Cvar_VariableValue ("teamplay") != 0.0f) ? true : false;
+		int max_cl = maxclients->intvalue;
+		int cs_ps = sv.kpx_active ? (int)sv.kpx_caps.cs_playerskins : CS_PLAYERSKINS;
+#endif
 		int cl_team_bit = clent->s.renderfx2 & ((1 << 26) | (1 << 27));
 
 	for (e=1 ; e<ge->num_edicts ; e++)
@@ -2071,6 +2148,42 @@ void SV_BuildClientFrame (client_t *client)
 		}
 
 		*state = ent->s;
+
+#if KINGPIN
+		/* KPX: automatic server-side visual armor & team-bit fallback for 3rd-party / Joybots game DLLs
+		 * that populate ps.stats[STAT_ARMOR1..3] but do not write RF2_ARMOR_* / RF2_TEAM* bits. */
+		if (visible && e >= 1 && e <= max_cl && ent->inuse && ent->client
+			&& ent->client->ps.stats[STAT_HEALTH] > 0
+			&& (state->modelindex == 255 || state->num_parts > 0))
+		{
+			if (visual_armor_on
+				&& (state->renderfx2 & (RF2_ARMOR_HEAD_MASK | RF2_ARMOR_BODY_MASK | RF2_ARMOR_LEGS_MASK)) == 0)
+			{
+				unsigned int ah = SV_ArmorWearCodeFromStat (ent->client->ps.stats[STAT_ARMOR1]);
+				unsigned int ab = SV_ArmorWearCodeFromStat (ent->client->ps.stats[STAT_ARMOR2]);
+				unsigned int al = SV_ArmorWearCodeFromStat (ent->client->ps.stats[STAT_ARMOR3]);
+
+				if (ah || ab || al)
+				{
+					state->renderfx2 |= (ah << RF2_ARMOR_HEAD_SHIFT)
+						| (ab << RF2_ARMOR_BODY_SHIFT)
+						| (al << RF2_ARMOR_LEGS_SHIFT);
+				}
+			}
+			if (teamplay_on && (state->renderfx2 & (RF2_TEAM1 | RF2_TEAM2)) == 0)
+			{
+				int t = 0;
+				if (svs.game_features & GMF_CLIENTTEAM)
+					t = ent->client->team;
+				if (t != 1 && t != 2 && sv.configstrings)
+					t = SV_TeamFromSkinString (sv.configstrings[cs_ps + (e - 1)]);
+				if (t == 1)
+					state->renderfx2 |= RF2_TEAM1;
+				else if (t == 2)
+					state->renderfx2 |= RF2_TEAM2;
+			}
+		}
+#endif
 
 		// *********** NiceAss Start ************
 		if (!visible)
