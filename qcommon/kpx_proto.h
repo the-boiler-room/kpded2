@@ -10,6 +10,7 @@
 #define PROTOCOL_KPX                    33
 #define GAME_API_VERSION_KPX            4
 #define KPX_CAPS_VERSION                1
+#define KPX_VERSION_STR                 "0.4.21"
 
 #ifndef MAX_MSGLEN
 #define KPX_STOCK_MAX_MSGLEN            1400

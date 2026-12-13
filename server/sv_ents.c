@@ -1872,8 +1872,16 @@ void SV_BuildClientFrame (client_t *client)
 	if ((svs.game_features & GMF_CLIENTNUM) && clent->client->clientNum >= 0 && sv_antilag->intvalue && sv_antilagspec->intvalue)
 		AntiLag_Start(EDICT_NUM(clent->client->clientNum + 1), true);
 
+	{
+		qboolean is_crash_srv = (Q_stricmp (Cvar_VariableString ("game"), "crash") == 0) ? true : false;
+		qboolean team_outline_pvs = is_crash_srv
+			? (Cvar_VariableValue ("crash_team_outline") != 0.0f)
+			: (Cvar_VariableValue ("sv_team_outline") != 0.0f);
+		int cl_team_bit = clent->s.renderfx2 & ((1 << 26) | (1 << 27));
+
 	for (e=1 ; e<ge->num_edicts ; e++)
 	{
+		qboolean keep_team_outline = false;
 		ent = EDICT_NUM(e);
 
 		// MH: was hidden in the last frame?
@@ -1903,8 +1911,15 @@ void SV_BuildClientFrame (client_t *client)
 				continue;
 		}
 
+		// KPX: replicate alive same-team teammates across PVS walls when team wall-outline is active
+		if (team_outline_pvs && cl_team_bit && ent != clent && e >= 1 && e <= maxclients->intvalue
+			&& ent->solid == SOLID_BBOX && (ent->s.renderfx2 & ((1 << 26) | (1 << 27))) == cl_team_bit)
+		{
+			keep_team_outline = true;
+		}
+
 		// ignore if not touching a PV leaf
-		if (ent != clent)
+		if (ent != clent && !keep_team_outline)
 		{
 			// check area
 			if (!CM_AreasConnected (clientarea, ent->areanum))
@@ -2146,6 +2161,7 @@ hidemodel:
 		// MH: get up to 192 entities and then reduce to 128 afterwards
 		if (++frame->num_entities == 192)
 			break;
+	}
 	}
 
 	// MH: add any hidden entities

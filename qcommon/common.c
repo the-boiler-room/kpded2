@@ -2810,6 +2810,7 @@ void Qcommon_Init (int argc, char **argv)
 
 	//s = va("R1Q2 %s %s %s %s", VERSION, CPUSTRING, __DATE__, BUILDSTRING);
 	Cvar_Get ("version", R1Q2_VERSION_STRING, CVAR_SERVERINFO|CVAR_NOSET);
+	Cvar_Get ("kpx_version", KPX_VERSION_STR, CVAR_SERVERINFO|CVAR_NOSET);
 
 #ifndef NO_SERVER
 	if (dedicated->intvalue)
