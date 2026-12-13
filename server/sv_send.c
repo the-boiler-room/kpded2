@@ -1292,9 +1292,13 @@ void SV_WriteReliableMessages (client_t *client, int buffSize)
 	{
 		messagelist_t	*message, *last;
 		int				lastmsg = -1; // MH: position of last message
+		qboolean		wrote_serverdata = false;
 
 #if KINGPIN
+		static byte		kpx_comp_buf[KPX_MAX_MSGLEN];
 		byte			comp_buf[MAX_USABLEMSG];
+		byte			*use_comp_buf = (client->protocol == PROTOCOL_KPX) ? kpx_comp_buf : comp_buf;
+		int				comp_buf_cap = (client->protocol == PROTOCOL_KPX) ? (int)sizeof(kpx_comp_buf) : (int)sizeof(comp_buf);
 		sizebuf_t		comp = { 0 }; // MH: compressed packet buffer
 		int				compstart = client->netchan.message.cursize; // MH: start position for compressed packet
 #endif
@@ -1314,6 +1318,15 @@ void SV_WriteReliableMessages (client_t *client, int buffSize)
 			//its a reliable message
 			if (message->reliable)
 			{
+				// KPX: always send svc_serverdata in an unfragmented packet (<= KPX_FRAG_MTU)
+				// so clients receive PROTOCOL_KPX + kpx_caps before any fragmented configstrings/baselines.
+				if (client->protocol == PROTOCOL_KPX &&
+					((wrote_serverdata && client->netchan.message.cursize + message->cursize > KPX_FRAG_MTU) ||
+					 (message->data[0] == svc_serverdata && client->netchan.message.cursize > 0 &&
+					  client->netchan.message.cursize + message->cursize > KPX_FRAG_MTU)))
+				{
+					break;
+				}
 recheck:
 				//but it wouldn't fit.
 				if (message->cursize + client->netchan.message.cursize > client->netchan.message.maxsize)
@@ -1323,7 +1336,12 @@ recheck:
 					if (sv_compress->intvalue > 0 && client->compress && message->data[0] != svc_cpacket)
 					{
 						if (!comp.data)
-							SZ_Init(&comp, comp_buf, client->netchan.message.maxsize - compstart);
+						{
+							int avail = client->netchan.message.maxsize - compstart;
+							if (avail > comp_buf_cap)
+								avail = comp_buf_cap;
+							SZ_Init(&comp, use_comp_buf, avail);
+						}
 						if (client->netchan.message.cursize > compstart + comp.cursize)
 						{
 							if (CompressBuffer(client->netchan.message.data + compstart + comp.cursize, client->netchan.message.cursize - (compstart + comp.cursize), &comp, true))
@@ -1367,6 +1385,8 @@ recheck:
 				{
 					lastmsg = client->netchan.message.cursize; // MH: update position of last message
 					SZ_Write (&client->netchan.message, message->data, message->cursize);
+					if (message->data[0] == svc_serverdata)
+						wrote_serverdata = true;
 #if KINGPIN
 					// MH: may be a compressed packet from SV_SendClientDatagram at the head of the list
 					if (message->data[0] == svc_cpacket)
@@ -1551,13 +1571,14 @@ recheck:
 					}
 					else if (msg.maxsize < msg.buffsize)
 					{
-						if (client->netchan.reliable_buf[0] != svc_cpacket)
+						byte *rel_buf = client->netchan.kpx_frag_enabled ? client->netchan.kpx_reliable_buf : client->netchan.reliable_buf;
+						if (rel_buf && rel_buf[0] != svc_cpacket)
 						{
 							int maxsize = msg.maxsize;
 							msg.maxsize = msg.buffsize;
-							if (CompressBuffer(client->netchan.reliable_buf, client->netchan.reliable_length, &msg, false))
+							if (CompressBuffer(rel_buf, client->netchan.reliable_length, &msg, false))
 							{
-								memcpy(client->netchan.reliable_buf, msg.data, msg.cursize);
+								memcpy(rel_buf, msg.data, msg.cursize);
 								client->netchan.reliable_length = msg.cursize;
 								msg.maxsize -= msg.cursize;
 								SZ_Clear(&msg);

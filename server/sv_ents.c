@@ -1996,8 +1996,8 @@ void SV_BuildClientFrame (client_t *client)
 				visible = false;
 		}
 
-		// MH: exclude entities that shouldn't be visible, except for spectators
-		if (visible && sv_antiwallhack->intvalue > 0 && !(sv_antiwallhack->intvalue == 1 && !ent->client)
+		// MH: exclude entities that shouldn't be visible, except for spectators (KPX: keep same-team wall-outline teammates)
+		if (visible && !keep_team_outline && sv_antiwallhack->intvalue > 0 && !(sv_antiwallhack->intvalue == 1 && !ent->client)
 			&& clent != ent && !(clent->svflags & SVF_NOCLIENT) && ent->solid != SOLID_BSP && ent->solid != SOLID_NOT
 			&& !((ent->svflags & SVF_DEADMONSTER) && !was_hidden)) // MH: keep dead bodies because their bbox may be too small
 		{

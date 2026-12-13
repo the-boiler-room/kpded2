@@ -3223,7 +3223,9 @@ static void SV_ExecuteUserCommand (char *s)
 		return;
 
 #if KINGPIN
-	if (!strcmp(Cmd_Argv(0), "-activate"))
+	if (!strcmp(Cmd_Argv(0), "-activate")
+		&& Q_stricmp(Cvar_VariableString("game"), "crash") != 0
+		&& Q_stricmp(Cvar_VariableString("gamedir"), "crash") != 0)
 		return;
 
 	// MH: open options menu even if scoreboard is showing when Esc key is pressed (unless disabled by game)
