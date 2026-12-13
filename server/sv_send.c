@@ -978,6 +978,7 @@ typedef struct {
 	int		dur_ms;
 	int		end_time_ms;
 	vec3_t	origin;
+	char	icon[32];
 } sv_item_track_t;
 
 static sv_item_track_t	s_itimer_slots[SV_ITEM_TRACK_MAX];
@@ -1017,7 +1018,35 @@ static qboolean SV_HasPrefixCI (const char *s, const char *prefix)
 	return true;
 }
 
-static qboolean SV_ClassifyPickupModel (const char *model, int *out_cat, int *out_delay_ms)
+static qboolean SV_ContainsCI (const char *s, const char *needle)
+{
+	size_t	nlen;
+
+	if (!s || !needle || !needle[0])
+		return false;
+	nlen = strlen (needle);
+	for (; *s; s++)
+	{
+		size_t	i;
+		for (i = 0; i < nlen; i++)
+		{
+			unsigned char a = (unsigned char)s[i];
+			unsigned char b = (unsigned char)needle[i];
+			if (!a)
+				return false;
+			if (a == '\\') a = '/';
+			if (a >= 'A' && a <= 'Z') a = (unsigned char)(a - 'A' + 'a');
+			if (b >= 'A' && b <= 'Z') b = (unsigned char)(b - 'A' + 'a');
+			if (a != b)
+				break;
+		}
+		if (i == nlen)
+			return true;
+	}
+	return false;
+}
+
+static qboolean SV_ClassifyPickupModel (const char *model, int *out_cat, int *out_delay_ms, const char **out_icon)
 {
 	if (!model || !model[0])
 		return false;
@@ -1029,6 +1058,15 @@ static qboolean SV_ClassifyPickupModel (const char *model, int *out_cat, int *ou
 	{
 		*out_cat = 0;
 		*out_delay_ms = 45000;
+		if (out_icon)
+		{
+			if (SV_HasPrefixCI (model, "models/pu_icon/armor_head"))
+				*out_icon = SV_ContainsCI (model, "_hd") ? "h_helmet_hvy" : "h_helmet_lt";
+			else if (SV_HasPrefixCI (model, "models/pu_icon/armor_lo"))
+				*out_icon = SV_ContainsCI (model, "_hd") ? "h_pants_hvy" : "h_pants_lt";
+			else
+				*out_icon = SV_ContainsCI (model, "hd") ? "h_chest_hvy" : "h_chest_lt";
+		}
 		return true;
 	}
 
@@ -1038,12 +1076,16 @@ static qboolean SV_ClassifyPickupModel (const char *model, int *out_cat, int *ou
 	{
 		*out_cat = 1;
 		*out_delay_ms = 30000;
+		if (out_icon)
+			*out_icon = SV_HasPrefixCI (model, "models/pu_icon/health_s") ? "h_smed" : "h_lmed";
 		return true;
 	}
 	if (SV_HasPrefixCI (model, "models/items/mega_h/"))
 	{
 		*out_cat = 1;
 		*out_delay_ms = 25000;
+		if (out_icon)
+			*out_icon = "h_lmed";
 		return true;
 	}
 
@@ -1056,6 +1098,17 @@ static qboolean SV_ClassifyPickupModel (const char *model, int *out_cat, int *ou
 	{
 		*out_cat = 2;
 		*out_delay_ms = 30000;
+		if (out_icon)
+		{
+			if (SV_HasPrefixCI (model, "models/pu_icon/ro_fire_mod/"))
+				*out_icon = "h_pistol_rof";
+			else if (SV_HasPrefixCI (model, "models/pu_icon/reload_mod/"))
+				*out_icon = "h_pistol_rl";
+			else if (SV_HasPrefixCI (model, "models/pu_icon/magmod/"))
+				*out_icon = "h_pistol_mag";
+			else
+				*out_icon = "h_heavymachinegun_cooling";
+		}
 		return true;
 	}
 
@@ -1064,10 +1117,37 @@ static qboolean SV_ClassifyPickupModel (const char *model, int *out_cat, int *ou
 		|| SV_HasPrefixCI (model, "models/weapons/e_")
 		|| SV_HasPrefixCI (model, "models/weapons/silencer_mdx/")
 		|| SV_HasPrefixCI (model, "models/weapons/blakjak/")
-		|| SV_HasPrefixCI (model, "models/pu_icon/flame_shell/"))
+		|| SV_HasPrefixCI (model, "models/pu_icon/flame_shell/")
+		|| SV_HasPrefixCI (model, "models/pu_icon/crowbar/")
+		|| SV_HasPrefixCI (model, "models/pu_icon/silencer/"))
 	{
 		*out_cat = 3;
 		*out_delay_ms = 30000;
+		if (out_icon)
+		{
+			if (SV_ContainsCI (model, "rocket") || SV_ContainsCI (model, "bazooka"))
+				*out_icon = "h_bazooka";
+			else if (SV_ContainsCI (model, "tomgun") || SV_ContainsCI (model, "tommy"))
+				*out_icon = "h_tgun";
+			else if (SV_ContainsCI (model, "shotgun"))
+				*out_icon = "h_shotgun";
+			else if (SV_ContainsCI (model, "hmg"))
+				*out_icon = "h_hmg";
+			else if (SV_ContainsCI (model, "grenade_launcher") || SV_ContainsCI (model, "glauncher"))
+				*out_icon = "h_grenade_l";
+			else if (SV_ContainsCI (model, "flame"))
+				*out_icon = "h_flamethrower";
+			else if (SV_ContainsCI (model, "silencer"))
+				*out_icon = "h_silencer";
+			else if (SV_ContainsCI (model, "pistol"))
+				*out_icon = "h_pistol";
+			else if (SV_ContainsCI (model, "crowbar") || SV_ContainsCI (model, "blakjak"))
+				*out_icon = "h_cbar";
+			else if (SV_ContainsCI (model, "sniper"))
+				*out_icon = "h_sniper";
+			else
+				*out_icon = "h_tgun";
+		}
 		return true;
 	}
 
@@ -1082,6 +1162,23 @@ static qboolean SV_ClassifyPickupModel (const char *model, int *out_cat, int *ou
 	{
 		*out_cat = 4;
 		*out_delay_ms = 30000;
+		if (out_icon)
+		{
+			if (SV_HasPrefixCI (model, "models/pu_icon/rocket/"))
+				*out_icon = "h_missle";
+			else if (SV_HasPrefixCI (model, "models/pu_icon/shotgun_shell/"))
+				*out_icon = "h_shots";
+			else if (SV_HasPrefixCI (model, "models/pu_icon/pclip/"))
+				*out_icon = "h_bullet";
+			else if (SV_HasPrefixCI (model, "models/pu_icon/hmgclip/"))
+				*out_icon = "h_hmg_clip";
+			else if (SV_HasPrefixCI (model, "models/pu_icon/tgclip/"))
+				*out_icon = "h_tclip";
+			else if (SV_HasPrefixCI (model, "models/pu_icon/flametank/"))
+				*out_icon = "h_ftank";
+			else
+				*out_icon = "h_grenade";
+		}
 		return true;
 	}
 
@@ -1091,12 +1188,16 @@ static qboolean SV_ClassifyPickupModel (const char *model, int *out_cat, int *ou
 	{
 		*out_cat = 5;
 		*out_delay_ms = 60000;
+		if (out_icon)
+			*out_icon = "h_adrenaline";
 		return true;
 	}
 	if (SV_HasPrefixCI (model, "models/pu_icon/backpack/"))
 	{
 		*out_cat = 5;
 		*out_delay_ms = 180000;
+		if (out_icon)
+			*out_icon = "h_backpack";
 		return true;
 	}
 	if (SV_HasPrefixCI (model, "models/pu_icon/f_light/")
@@ -1104,6 +1205,8 @@ static qboolean SV_ClassifyPickupModel (const char *model, int *out_cat, int *ou
 	{
 		*out_cat = 5;
 		*out_delay_ms = 30000;
+		if (out_icon)
+			*out_icon = SV_HasPrefixCI (model, "models/items/misc/jetpack/") ? "h_jetpack" : "h_flashl";
 		return true;
 	}
 
@@ -1161,8 +1264,12 @@ void SV_ItemTimers_SyncClient (client_t *cl)
 		rem_ms = slot->end_time_ms - now_ms;
 		if (rem_ms <= 50)
 			continue;
-		Com_sprintf (cmd, sizeof(cmd), "\x7Fp itm %i %.1f %.1f %.1f %i %i\n",
-			e, slot->origin[0], slot->origin[1], slot->origin[2], rem_ms, (int)slot->cat);
+		if (slot->icon[0])
+			Com_sprintf (cmd, sizeof(cmd), "\x7Fp itm %i %.1f %.1f %.1f %i %i %s\n",
+				e, slot->origin[0], slot->origin[1], slot->origin[2], rem_ms, (int)slot->cat, slot->icon);
+		else
+			Com_sprintf (cmd, sizeof(cmd), "\x7Fp itm %i %.1f %.1f %.1f %i %i\n",
+				e, slot->origin[0], slot->origin[1], slot->origin[2], rem_ms, (int)slot->cat);
 		SV_SendKPXOptsLine (cl, cmd);
 	}
 }
@@ -1231,10 +1338,11 @@ void SV_ItemTimers_RunFrame (void)
 		sv_item_track_t	*slot = &s_itimer_slots[e];
 		int				m = ent->s.modelindex;
 		int				cat, delay_ms;
+		const char		*icon = NULL;
 
 		if (ent->inuse && !(ent->svflags & SVF_NOCLIENT) && ent->solid == SOLID_TRIGGER
 			&& m > 1 && m < max_models
-			&& SV_ClassifyPickupModel (sv.configstrings[cs_models + m], &cat, &delay_ms))
+			&& SV_ClassifyPickupModel (sv.configstrings[cs_models + m], &cat, &delay_ms, &icon))
 		{
 			if (slot->state == 2 && timers_on)
 			{
@@ -1245,6 +1353,13 @@ void SV_ItemTimers_RunFrame (void)
 			slot->modelindex = (short)m;
 			slot->cat = (byte)cat;
 			slot->dur_ms = delay_ms;
+			if (icon && icon[0])
+			{
+				strncpy (slot->icon, icon, sizeof(slot->icon) - 1);
+				slot->icon[sizeof(slot->icon) - 1] = 0;
+			}
+			else
+				slot->icon[0] = 0;
 			VectorCopy (ent->s.origin, slot->origin);
 			new_hi = e;
 			continue;
@@ -1262,9 +1377,14 @@ void SV_ItemTimers_RunFrame (void)
 				VectorCopy (ent->s.origin, slot->origin);
 				if (timers_on)
 				{
-					Com_sprintf (cmd, sizeof(cmd), "\x7Fp itm %i %.1f %.1f %.1f %i %i\n",
-						e, slot->origin[0], slot->origin[1], slot->origin[2],
-						slot->dur_ms, (int)slot->cat);
+					if (slot->icon[0])
+						Com_sprintf (cmd, sizeof(cmd), "\x7Fp itm %i %.1f %.1f %.1f %i %i %s\n",
+							e, slot->origin[0], slot->origin[1], slot->origin[2],
+							slot->dur_ms, (int)slot->cat, slot->icon);
+					else
+						Com_sprintf (cmd, sizeof(cmd), "\x7Fp itm %i %.1f %.1f %.1f %i %i\n",
+							e, slot->origin[0], slot->origin[1], slot->origin[2],
+							slot->dur_ms, (int)slot->cat);
 					SV_ItemTimers_SendAll (cmd);
 				}
 				new_hi = e;
