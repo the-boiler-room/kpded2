@@ -18,6 +18,10 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 */
 #include "server.h"
+#ifdef _WIN32
+#include <windows.h>
+#endif
+#include <time.h>
 
 /*
 ===============================================================================
@@ -2605,7 +2609,72 @@ Begins server demo recording.  Every entity and every message will be
 recorded, but no playerinfo will be stored.  Primarily for demo merging.
 ==============
 */
-static void SV_ServerRecord_f (void)
+static qboolean sv_autorecord_active = false;
+
+static void SV_PruneAutoDemos (const char *dir, const char *prefix, int max_keep)
+{
+#ifdef _WIN32
+	char pattern[MAX_OSPATH];
+	WIN32_FIND_DATAA fd;
+	HANDLE h;
+	typedef struct { char name[MAX_PATH]; FILETIME ft; } auto_file_t;
+	auto_file_t *list = NULL;
+	int count = 0, cap = 0, i, j;
+
+	if (max_keep < 1)
+		max_keep = 1;
+	Com_sprintf (pattern, sizeof(pattern), "%s/%s*.dm2", dir, prefix);
+	h = FindFirstFileA (pattern, &fd);
+	if (h == INVALID_HANDLE_VALUE)
+		return;
+	do
+	{
+		if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+			continue;
+		if (count >= cap)
+		{
+			int ncap = cap ? cap * 2 : 32;
+			auto_file_t *nl = (auto_file_t *)realloc (list, (size_t)ncap * sizeof(auto_file_t));
+			if (!nl)
+				break;
+			list = nl;
+			cap = ncap;
+		}
+		strncpy (list[count].name, fd.cFileName, sizeof(list[count].name) - 1);
+		list[count].name[sizeof(list[count].name) - 1] = 0;
+		list[count].ft = fd.ftLastWriteTime;
+		count++;
+	} while (FindNextFileA (h, &fd));
+	FindClose (h);
+
+	if (count >= max_keep && list)
+	{
+		for (i = 0; i < count - 1; i++)
+		{
+			for (j = i + 1; j < count; j++)
+			{
+				if (CompareFileTime (&list[i].ft, &list[j].ft) > 0)
+				{
+					auto_file_t tmp = list[i];
+					list[i] = list[j];
+					list[j] = tmp;
+				}
+			}
+		}
+		for (i = 0; i <= count - max_keep; i++)
+		{
+			char full[MAX_OSPATH];
+			Com_sprintf (full, sizeof(full), "%s/%s", dir, list[i].name);
+			remove (full);
+		}
+	}
+	free (list);
+#else
+	(void)dir; (void)prefix; (void)max_keep;
+#endif
+}
+
+static void SV_ServerRecordStart (const char *demoname, qboolean is_auto)
 {
 	char	name[MAX_OSPATH];
 	byte	buf_data[32768];
@@ -2613,47 +2682,52 @@ static void SV_ServerRecord_f (void)
 	int		len;
 	int		i;
 
-	if (Cmd_Argc() != 2)
-	{
-		Com_Printf ("Purpose: Record a serverdemo of all activity that takes place.\n"
-					"Syntax : serverrecord <demoname>\n"
-					"Example: serverrecord demo1\n", LOG_GENERAL);
-		//Com_Printf ("serverrecord <demoname>\n");
-		return;
-	}
-
 	if (svs.demofile)
 	{
-		Com_Printf ("Already recording.\n", LOG_GENERAL);
+		if (!is_auto)
+			Com_Printf ("Already recording.\n", LOG_GENERAL);
 		return;
 	}
 
 	if (sv.state != ss_game)
 	{
-		Com_Printf ("You must be in a level to record.\n", LOG_GENERAL);
+		if (!is_auto)
+			Com_Printf ("You must be in a level to record.\n", LOG_GENERAL);
 		return;
 	}
 
-	if (strstr (Cmd_Argv(1), "..") || strchr (Cmd_Argv(1), '/') || strchr (Cmd_Argv(1), '\\') )
+	if (strstr (demoname, "..") || strchr (demoname, '/') || strchr (demoname, '\\') )
 	{
-		Com_Printf ("Illegal filename.\n", LOG_GENERAL);
+		if (!is_auto)
+			Com_Printf ("Illegal filename.\n", LOG_GENERAL);
 		return;
+	}
+
+	if (is_auto)
+	{
+		char demdir[MAX_OSPATH];
+		int cap = (int)Cvar_VariableValue ("sv_autorecord_max");
+		if (cap < 1) cap = 50;
+		Com_sprintf (demdir, sizeof(demdir), "%s/demos", FS_Gamedir());
+		SV_PruneAutoDemos (demdir, "svauto_", cap);
 	}
 
 	//
 	// open the demo file
 	//
-	Com_sprintf (name, sizeof(name), "%s/demos/%s.dm2", FS_Gamedir(), Cmd_Argv(1));
+	Com_sprintf (name, sizeof(name), "%s/demos/%s.dm2", FS_Gamedir(), demoname);
 
 	FS_CreatePath (name);
 	svs.demofile = fopen (name, "wb");
 	if (!svs.demofile)
 	{
-		Com_Printf ("ERROR: couldn't open.\n", LOG_GENERAL);
+		if (!is_auto)
+			Com_Printf ("ERROR: couldn't open.\n", LOG_GENERAL);
 		return;
 	}
 
-	Com_Printf ("recording to %s.\n", LOG_GENERAL, name);
+	sv_autorecord_active = is_auto;
+	Com_Printf ("%srecording to %s.\n", LOG_GENERAL, is_auto ? "Auto-server" : "", name);
 
 	// setup a buffer to catch all multicasts
 	SZ_Init (&svs.demo_multicast, svs.demo_multicast_buf, sizeof(svs.demo_multicast_buf));
@@ -2693,6 +2767,8 @@ static void SV_ServerRecord_f (void)
 			if (buf.cursize + 67 >= buf.maxsize) {
 				Com_Printf ("not enough buffer space available.\n", LOG_GENERAL);
 				fclose (svs.demofile);
+				svs.demofile = NULL;
+				sv_autorecord_active = false;
 				return;
 			}
 		}
@@ -2705,6 +2781,53 @@ static void SV_ServerRecord_f (void)
 	fwrite (buf_data, buf.cursize, 1, svs.demofile);
 
 	// the rest of the demo file will be individual frames
+}
+
+void SV_AutoRecordOnMapStart (void)
+{
+	time_t now;
+	struct tm *tmv;
+	char mapclean[64], dname[128];
+	int i, o = 0;
+
+	if (svs.demofile && sv_autorecord_active)
+	{
+		fclose (svs.demofile);
+		svs.demofile = NULL;
+		sv_autorecord_active = false;
+	}
+	if (sv.state != ss_game || svs.demofile)
+		return;
+	if (!Cvar_VariableValue ("sv_autorecord"))
+		return;
+
+	for (i = 0; sv.name[i] && o < (int)sizeof(mapclean) - 1; i++)
+	{
+		char c = sv.name[i];
+		mapclean[o++] = ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-') ? c : '_';
+	}
+	mapclean[o] = 0;
+	now = time (NULL);
+	tmv = localtime (&now);
+	if (tmv)
+		Com_sprintf (dname, sizeof(dname), "svauto_%04d%02d%02d_%02d%02d%02d_%s",
+			tmv->tm_year + 1900, tmv->tm_mon + 1, tmv->tm_mday,
+			tmv->tm_hour, tmv->tm_min, tmv->tm_sec, mapclean[0] ? mapclean : "map");
+	else
+		Com_sprintf (dname, sizeof(dname), "svauto_%s", mapclean[0] ? mapclean : "map");
+	SV_ServerRecordStart (dname, true);
+}
+
+static void SV_ServerRecord_f (void)
+{
+	if (Cmd_Argc() != 2)
+	{
+		Com_Printf ("Purpose: Record a serverdemo of all activity that takes place.\n"
+					"Syntax : serverrecord <demoname>\n"
+					"Example: serverrecord demo1\n", LOG_GENERAL);
+		return;
+	}
+	SV_ServerRecordStart (Cmd_Argv(1), false);
 }
 
 
@@ -2729,6 +2852,7 @@ static void SV_ServerStop_f (void)
 
 	fclose (svs.demofile);
 	svs.demofile = NULL;
+	sv_autorecord_active = false;
 	Com_Printf ("Recording completed, %d bytes written.\n", LOG_GENERAL, len);
 }
 

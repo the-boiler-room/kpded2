@@ -650,6 +650,7 @@ void SV_WriteClientdataToMessage (client_t *client, sizebuf_t *msg);
 
 //void SV_ExecuteUserCommand (char *s);
 void SV_InitOperatorCommands (void);
+void SV_AutoRecordOnMapStart (void);
 
 void SV_SendServerinfo (client_t *client);
 void SV_UserinfoChanged (client_t *cl);

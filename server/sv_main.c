@@ -122,6 +122,8 @@ cvar_t	*sv_gamedebug;
 cvar_t	*sv_recycle;
 
 cvar_t	*sv_uptime;
+cvar_t	*sv_autorecord;
+cvar_t	*sv_autorecord_max;
 
 #if !KINGPIN
 cvar_t	*sv_strafejump_hack;
@@ -720,6 +722,15 @@ Responds with short info for broadcast scans
 The second parameter should be the current protocol version number.
 ================
 */
+static qboolean SV_IsBotClientName (const char *name)
+{
+	unsigned char c;
+	if (!name || !name[0])
+		return false;
+	c = (unsigned char)name[0];
+	return (c == '+' || c == 0xAB);
+}
+
 static void SVC_Info (void)
 {
 	char	string[80]; // MH: client supports 80
@@ -745,7 +756,7 @@ static void SVC_Info (void)
 	{
 		count = 0;
 		for (i=0 ; i<maxclients->intvalue ; i++)
-			if (svs.clients[i].state >= cs_spawning)
+			if (svs.clients[i].state >= cs_spawning && !SV_IsBotClientName(svs.clients[i].name))
 				count++;
 
 		// MH: crop hostname if required to make string fit buffer, and don't bother with padding
@@ -2443,12 +2454,20 @@ static void SV_GamespyPacket(void)
 
 	if (status || strstr(s, "\\info\\"))
 	{
+		int bots = 0;
 		for (count = i = 0; i < maxclients->intvalue; i++)
+		{
 			if (svs.clients[i].state >= cs_spawning)
-				count++;
+			{
+				if (SV_IsBotClientName(svs.clients[i].name))
+					bots++;
+				else
+					count++;
+			}
+		}
 
-		len += Com_sprintf(buf + len, sizeof(buf) - len, "\\hostname\\%s\\hostport\\%d\\mapname\\%s\\gametype\\%s\\numplayers\\%d\\maxplayers\\%d\\gamemode\\openplaying",
-			HostnameString(), server_port, sv.name, Cvar_VariableString("gamename"), count, maxclients->intvalue - sv_reserved_slots->intvalue);
+		len += Com_sprintf(buf + len, sizeof(buf) - len, "\\hostname\\%s\\hostport\\%d\\mapname\\%s\\gametype\\%s\\numplayers\\%d\\numhumans\\%d\\numbots\\%d\\maxplayers\\%d\\gamemode\\openplaying",
+			HostnameString(), server_port, sv.name, Cvar_VariableString("gamename"), count, count, bots, maxclients->intvalue - sv_reserved_slots->intvalue);
 	}
 
 	if (status || strstr(s, "\\rules\\"))
@@ -3761,6 +3780,12 @@ void SV_Init (void)
 	//r1: track server uptime in serverinfo?
 	sv_uptime = Cvar_Get ("sv_uptime", "1", 0); // MH: changed default from 0 to 1
 	sv_uptime->help = "Display the server uptime statistics in the info response shown to server browsers. Default 1.\n";
+
+	sv_autorecord = Cvar_Get ("sv_autorecord", "1", CVAR_ARCHIVE);
+	sv_autorecord->help = "Automatically start a serverrecord demo on each map load (with rolling file cap via sv_autorecord_max). Default 1.\n";
+
+	sv_autorecord_max = Cvar_Get ("sv_autorecord_max", "50", CVAR_ARCHIVE);
+	sv_autorecord_max->help = "Maximum number of auto-recorded svauto_*.dm2 server demos to keep before pruning oldest. Default 50.\n";
 
 #if !KINGPIN
 	//r1: allow strafe jumping at high fps values (Requires hacked client (!!!))

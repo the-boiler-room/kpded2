@@ -919,6 +919,8 @@ static void SV_SpawnServer (const char *server, const char *spawnpoint, server_s
 	// set serverinfo variable
 	Cvar_FullSet ("mapname", sv.name, CVAR_SERVERINFO | CVAR_NOSET);
 
+	SV_AutoRecordOnMapStart ();
+
 #ifndef DEDICATED_ONLY
 	if (dedicated->intvalue)
 	{
