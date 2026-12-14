@@ -185,7 +185,7 @@ void SV_WriteDeltaEntity (const entity_state_t *from, const entity_state_t *to, 
 #if KINGPIN
 	if ( to->renderfx != from->renderfx || to->renderfx2 != from->renderfx2 )
 	{
-		int v = to->renderfx2 > to->renderfx ? to->renderfx2 : to->renderfx;
+		unsigned int v = (unsigned int)to->renderfx | (unsigned int)to->renderfx2;
 		if (v < 256)
 			bits |= U_RENDERFX8;
 		else if (v < 0x8000)

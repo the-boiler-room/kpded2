@@ -279,7 +279,7 @@ static void SV_DecodeArmorStat (int raw, const char *light_tag, const char *heav
 	}
 }
 
-static void SV_EnrichKillerArmorMsg (edict_t *victim, int level, char *msg, size_t msg_size)
+static void SV_EnrichKillerArmorMsg (client_t *cl, edict_t *victim, int level, char *msg, size_t msg_size)
 {
 	cvar_t		*ka;
 	const char	*scan, *had = NULL, *p;
@@ -293,7 +293,7 @@ static void SV_EnrichKillerArmorMsg (edict_t *victim, int level, char *msg, size
 	char		out[256];
 	size_t		pos;
 
-	if (!victim || !msg || !msg[0] || !ge || !ge->edicts || !maxclients)
+	if (!cl || !cl->has_kpxopts || !victim || !msg || !msg[0] || !ge || !ge->edicts || !maxclients)
 		return;
 	if ((level & 3) != PRINT_MEDIUM)
 		return;
@@ -482,7 +482,8 @@ void EXPORT PF_cprintf (edict_t *ent, int level, const char *fmt, ...)
 		}
 
 #if KINGPIN
-		SV_EnrichKillerArmorMsg (ent, level, msg, sizeof(msg));
+		if (client->has_kpxopts)
+			SV_EnrichKillerArmorMsg (client, ent, level, msg, sizeof(msg));
 #endif
 		SV_ClientPrintf (client, level, "%s", msg);
 	}
