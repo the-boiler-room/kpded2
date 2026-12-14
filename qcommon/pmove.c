@@ -48,7 +48,17 @@ typedef struct
 
 	int			previous_origin[3];
 	qboolean	ladder;
+	vec3_t		ladder_normal;
+	qboolean	ladder_detach;
 } pml_t;
+
+static qboolean PM_EasyLaddersEnabled (void)
+{
+	static cvar_t *cv_easy_ladders = NULL;
+	if (!cv_easy_ladders)
+		cv_easy_ladders = Cvar_Get ("sv_easy_ladders", "0", 0);
+	return (cv_easy_ladders && cv_easy_ladders->value != 0.0f) ? true : false;
+}
 
 static pmove_new_t		*pm;
 static pml_t			pml;
@@ -571,27 +581,76 @@ static void PM_AddCurrents (vec3_t	wishvel)
 
 	if (pml.ladder && fabs(pml.velocity[2]) <= 200)
 	{
-		if ((pm->viewangles[PITCH] <= -15) && (pm->cmd.forwardmove > 0))
-			wishvel[2] = 200;
-		else if ((pm->viewangles[PITCH] >= 15) && (pm->cmd.forwardmove > 0))
-			wishvel[2] = -200;
-		else if (pm->cmd.upmove > 0)
-			wishvel[2] = 200;
-		else if (pm->cmd.upmove < 0)
-			wishvel[2] = -200;
+		if (PM_EasyLaddersEnabled ())
+		{
+			float		away = wishvel[0] * pml.ladder_normal[0] + wishvel[1] * pml.ladder_normal[1];
+			float		tx = wishvel[0] - away * pml.ladder_normal[0];
+			float		ty = wishvel[1] - away * pml.ladder_normal[1];
+			float		side = (float)sqrt (tx * tx + ty * ty);
+
+			pml.ladder_detach = (away > 10.0f) ? true : false;
+			if (pml.ladder_detach)
+			{
+				if (pm->cmd.upmove > 0)
+					wishvel[2] = 200;
+				else if (pm->cmd.upmove < 0)
+					wishvel[2] = -200;
+				else
+					wishvel[2] = 0;
+			}
+			else
+			{
+				float	into_limit = -25.0f;
+				float	side_limit;
+				float	clamped_away;
+
+				if ((pm->viewangles[PITCH] <= -15) && (pm->cmd.forwardmove > 0))
+					wishvel[2] = 200;
+				else if ((pm->viewangles[PITCH] >= 15) && (pm->cmd.forwardmove > 0))
+					wishvel[2] = -200;
+				else if (pm->cmd.upmove > 0)
+					wishvel[2] = 200;
+				else if (pm->cmd.upmove < 0)
+					wishvel[2] = -200;
+				else
+					wishvel[2] = 0;
+
+				side_limit = (wishvel[2] != 0) ? 140.0f : pm_maxspeed;
+				clamped_away = (away < into_limit) ? into_limit : away;
+				if (side > side_limit && side > 0.001f)
+				{
+					float scale = side_limit / side;
+					tx *= scale;
+					ty *= scale;
+				}
+				wishvel[0] = clamped_away * pml.ladder_normal[0] + tx;
+				wishvel[1] = clamped_away * pml.ladder_normal[1] + ty;
+			}
+		}
 		else
-			wishvel[2] = 0;
+		{
+			if ((pm->viewangles[PITCH] <= -15) && (pm->cmd.forwardmove > 0))
+				wishvel[2] = 200;
+			else if ((pm->viewangles[PITCH] >= 15) && (pm->cmd.forwardmove > 0))
+				wishvel[2] = -200;
+			else if (pm->cmd.upmove > 0)
+				wishvel[2] = 200;
+			else if (pm->cmd.upmove < 0)
+				wishvel[2] = -200;
+			else
+				wishvel[2] = 0;
 
-		// limit horizontal speed when on a ladder
-		if (wishvel[0] < -25)
-			wishvel[0] = -25;
-		else if (wishvel[0] > 25)
-			wishvel[0] = 25;
+			// limit horizontal speed when on a ladder
+			if (wishvel[0] < -25)
+				wishvel[0] = -25;
+			else if (wishvel[0] > 25)
+				wishvel[0] = 25;
 
-		if (wishvel[1] < -25)
-			wishvel[1] = -25;
-		else if (wishvel[1] > 25)
-			wishvel[1] = 25;
+			if (wishvel[1] < -25)
+				wishvel[1] = -25;
+			else if (wishvel[1] > 25)
+				wishvel[1] = 25;
+		}
 	}
 
 
@@ -811,7 +870,11 @@ static void PM_AirMove (void)
 		PM_Accelerate (wishdir, wishspeed, pm_accelerate);
 		if (FLOAT_EQ_ZERO(wishvel[2]))
 		{
-			if (FLOAT_GT_ZERO(pml.velocity[2]))
+			if (pml.ladder_detach && PM_EasyLaddersEnabled ())
+			{
+				pml.velocity[2] -= pm->s.gravity * pml.frametime;
+			}
+			else if (FLOAT_GT_ZERO(pml.velocity[2]))
 			{
 				pml.velocity[2] -= pm->s.gravity * pml.frametime;
 				if (FLOAT_LT_ZERO(pml.velocity[2]))
@@ -1111,6 +1174,8 @@ static void PM_CheckSpecialMovement (void)
 		return;
 
 	pml.ladder = false;
+	pml.ladder_detach = false;
+	VectorClear (pml.ladder_normal);
 
 	// check for ladder
 	flatforward[0] = pml.forward[0];
@@ -1121,7 +1186,32 @@ static void PM_CheckSpecialMovement (void)
 	VectorMA (pml.origin, 1, flatforward, spot);
 	trace = pm->trace (pml.origin, pm->mins, pm->maxs, spot);
 	if ((trace.fraction < 1) && (trace.contents & CONTENTS_LADDER))
+	{
 		pml.ladder = true;
+		pml.ladder_normal[0] = trace.plane.normal[0];
+		pml.ladder_normal[1] = trace.plane.normal[1];
+		pml.ladder_normal[2] = 0;
+		if (VectorNormalize (pml.ladder_normal) < 0.001f)
+		{
+			pml.ladder_normal[0] = -flatforward[0];
+			pml.ladder_normal[1] = -flatforward[1];
+			pml.ladder_normal[2] = 0;
+		}
+		if (PM_EasyLaddersEnabled () && pm->groundentity)
+		{
+			float		raw_x = pml.forward[0] * pm->cmd.forwardmove + pml.right[0] * pm->cmd.sidemove;
+			float		raw_y = pml.forward[1] * pm->cmd.forwardmove + pml.right[1] * pm->cmd.sidemove;
+			float		away = raw_x * pml.ladder_normal[0] + raw_y * pml.ladder_normal[1];
+			float		tx = raw_x - away * pml.ladder_normal[0];
+			float		ty = raw_y - away * pml.ladder_normal[1];
+			float		side = (float)sqrt (tx * tx + ty * ty);
+			qboolean	want_up = ((pm->viewangles[PITCH] <= -15) && (pm->cmd.forwardmove > 0)) || (pm->cmd.upmove > 0);
+			qboolean	want_down = ((pm->viewangles[PITCH] >= 15) && (pm->cmd.forwardmove > 0)) || (pm->cmd.upmove < 0);
+
+			if (!want_up && (away > 10.0f || (side > 25.0f && -away < side) || !want_down))
+				pml.ladder = false;
+		}
+	}
 
 	// check for water jump
 	if (pm->waterlevel != 2)
