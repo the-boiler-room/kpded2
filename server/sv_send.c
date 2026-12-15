@@ -765,6 +765,7 @@ static const kpx_sync_opt_t kpx_sync_opts[] = {
 	{ "sv_stealth_doors",       "0"  },
 	{ "sv_pull_doors",          "0"  },
 	{ "sv_team_outline",        "0"  },
+	{ "sv_auto_balance",        "0"  },
 	{ "crash_quick_nade",       "0"  },
 	{ "crash_fast_equip",       "0"  },
 	{ "crash_nade_sync",        "0"  },

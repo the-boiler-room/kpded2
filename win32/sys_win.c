@@ -95,7 +95,7 @@ cvar_t		*sys_fpu_bits = &uninitialized_cvar;
 
 //static HANDLE		qwclsemaphore;
 
-#define	MAX_NUM_ARGVS	128
+#define	MAX_NUM_ARGVS	256
 int			argc;
 char		*argv[MAX_NUM_ARGVS];
 
