@@ -762,6 +762,8 @@ static const kpx_sync_opt_t kpx_sync_opts[] = {
 	{ "bm_bag_return_auto",     "0"  },
 	{ "bm_team_softcoll",       "0"  },
 	{ "sv_easy_ladders",        "0"  },
+	{ "sv_stealth_doors",       "0"  },
+	{ "sv_pull_doors",          "0"  },
 	{ "sv_team_outline",        "0"  },
 	{ "crash_quick_nade",       "0"  },
 	{ "crash_fast_equip",       "0"  },
@@ -769,7 +771,8 @@ static const kpx_sync_opt_t kpx_sync_opts[] = {
 	{ "crash_sniper_hs",        "0"  },
 	{ "crash_fix_corpses",      "0"  },
 	{ "crash_bomb_retract",     "0"  },
-	{ "crash_team_outline",     "0"  }
+	{ "crash_team_outline",     "0"  },
+	{ "crash_kick",             "0"  }
 };
 
 #define KPX_SYNC_OPT_COUNT ((int)(sizeof(kpx_sync_opts) / sizeof(kpx_sync_opts[0])))
