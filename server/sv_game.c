@@ -112,14 +112,17 @@ void EXPORT MDX_GetObjectBounds(const char *mdx_filename, model_part_t *model_pa
 			int *NumObjectBounds = ge->GetNumObjectBounds();
 			void **ObjectBoundsPointer = ge->GetObjectBoundsPointer();
 			mdx_head_t head;
-			for (j=0; j<sizeof(head)/4; j++)
-				((uint32*)&head)[j] = LittleLong(((int32*)data)[j]);
-			if (head.ident != 0x58504449 || head.num_subobj < 0 || head.num_subobj > MAX_MODELPART_OBJECTS || head.ofs_bboxs + head.num_subobj * head.num_frames * 24 > size)
+			if (size < sizeof(head))
 			{
+invalid:
 				FS_FreeFile(data);
-				Com_Printf ("ERROR: MDX_GetObjectBounds: Invalid MDX file \"%s\"\n", LOG_SERVER|LOG_ERROR, mdx_filename);
+				Com_Printf("ERROR: MDX_GetObjectBounds: Invalid MDX file \"%s\"\n", LOG_SERVER|LOG_ERROR, mdx_filename);
 				return;
 			}
+			for (j=0; j<sizeof(head)/4; j++)
+				((int32*)&head)[j] = LittleLong(((int32*)data)[j]);
+			if (head.ident != 0x58504449 || head.num_subobj < 0 || head.num_subobj > MAX_MODELPART_OBJECTS || head.ofs_bboxs + head.num_subobj * head.num_frames * 24 > size)
+				goto invalid;
 			if (*NumObjectBounds + head.num_subobj >= max_bounds)
 			{
 				FS_FreeFile(data);

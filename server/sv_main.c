@@ -375,6 +375,10 @@ void SV_DropClient (client_t *drop, qboolean notify)
 
 	drop->state = cs_zombie;
 	drop->name[0] = 0;
+#if KINGPIN
+	SV_Vote_ClientDrop (drop);
+#endif
+	SV_AutoRecordCheckHumans ();
 }
 
 void SV_KickClient (client_t *cl, const char /*@null@*/*reason, const char /*@null@*/*cprintf)
@@ -3244,6 +3248,7 @@ void SV_Frame (int msec)
 
 #if KINGPIN
 	SV_CheckKPXOptionsSync ();
+	SV_Vote_Frame ();
 #endif
 
 	// check timeouts
@@ -4046,9 +4051,15 @@ void SV_Init (void)
 	sv_ragdoll_tuning = Cvar_Get ("sv_ragdoll_tuning", "", CVAR_SERVERINFO);
 	sv_ragdoll_tuning->help = "Optional ragdoll tuning preset path (.rgt) advertised to Joyeuse clients. Default empty.\n";
 
-	sv_require_kpx = Cvar_Get ("sv_require_kpx", "0", CVAR_SERVERINFO | CVAR_ARCHIVE);
+	sv_require_kpx = Cvar_Get ("sv_require_kpx", "0", CVAR_ARCHIVE);
 	sv_require_kpx->help = "Require connecting clients to run Full KPX without forcing Protocol 33. Default 0.\n";
 
+	{
+		cvar_t *sv_easy_ladders = Cvar_Get ("sv_easy_ladders", "1", 0);
+		sv_easy_ladders->help = "Allow players to smoothly detach from ladders without flypaper sticking. Default 1.\n";
+	}
+
+	SV_Vote_Init ();
 	SV_PluginInitCvars ();
 #endif
 }
@@ -4121,6 +4132,9 @@ void SV_Shutdown (char *finalmsg, qboolean reconnect, qboolean crashing)
 	// free current level
 	if (sv.demofile)
 		fclose (sv.demofile);
+#if KINGPIN
+	SV_Vote_Reset ();
+#endif
 	SV_FreeLevelBuffers ();
 	memset (&sv, 0, sizeof(sv));
 	Com_SetServerState (sv.state);

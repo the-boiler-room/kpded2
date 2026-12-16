@@ -11,8 +11,8 @@ void AntiLag_Update()
 	{
 		client = &svs.clients[i];
 
-		// clear history if they can't be hit
-		if (client->state != cs_spawned || client->edict->solid == SOLID_NOT)
+		// clear history if they can't be hit (unlinked)
+		if (!client->edict->area.prev)
 		{
 			client->antilag_history[client->antilag_head].time = 0;
 			continue;
@@ -112,8 +112,11 @@ void AntiLag_Start(edict_t *ent, qboolean useping)
 	int i, limit, time;
 	client_t *client;
 
-	// get time of client's shot (within limit)
 	client = &svs.clients[ent->s.number - 1];
+	if (!client->antilag_time) // a bot?
+		return;
+
+	// get time of client's shot (within limit)
 	if (useping)
 		time = svs.realtime - (client->ping + 1000 / client->settings[CLSET_FPS]);
 	else
@@ -122,11 +125,11 @@ void AntiLag_Start(edict_t *ent, qboolean useping)
 	if (time < svs.realtime - limit)
 		time = svs.realtime - limit;
 
-	// move everyone else to where they were at that time
+	// move everyone else (hittable) to where they were at that time
 	for (i = 0; i < maxclients->intvalue; i++)
 	{
 		client = &svs.clients[i];
-		if (client->edict != ent && client->edict->inuse && client->edict->solid != SOLID_NOT)
+		if (client->edict != ent && client->edict->area.prev)
 			TimeShiftClient(client, time);
 	}
 }

@@ -261,6 +261,7 @@ typedef struct client_s
 	qboolean		has_modstack;		// Joyeuse: client supports modstack & @moddir downloads
 	qboolean		has_vote_proto;		// KPX: client sent "vote=1"
 	qboolean		has_kpxopts;		// KPX: client sent "kpxopts=1" (synced server options & "\x7Fp" visuals)
+	int				vote_map_cursor;	// KPX: incremental vote maplist streaming cursor (-1 = idle)
 #else
 	//r1: compress downloads?
 	qboolean		downloadCompressed;
@@ -651,6 +652,7 @@ void SV_WriteClientdataToMessage (client_t *client, sizebuf_t *msg);
 //void SV_ExecuteUserCommand (char *s);
 void SV_InitOperatorCommands (void);
 void SV_AutoRecordOnMapStart (void);
+void SV_AutoRecordCheckHumans (void);
 
 void SV_SendServerinfo (client_t *client);
 void SV_UserinfoChanged (client_t *cl);
@@ -741,6 +743,13 @@ void SV_CheckKPXOptionsSync (void);
 void SV_ItemTimers_Reset (void);
 void SV_ItemTimers_RunFrame (void);
 void SV_ItemTimers_SyncClient (client_t *cl);
+void SV_Vote_Init (void);
+void SV_Vote_Reset (void);
+void SV_Vote_Frame (void);
+void SV_Vote_ClientBegin (client_t *cl);
+void SV_Vote_ClientDrop (client_t *cl);
+qboolean SV_Vote_HandlePatchCmd (client_t *cl);
+qboolean SV_Vote_HandleClientCmd (client_t *cl);
 #endif
 void EXPORT SV_StartSound (vec3_t origin, edict_t *entity, int channel,
 					int soundindex, float volume,

@@ -10,7 +10,7 @@
 #define PROTOCOL_KPX                    33
 #define GAME_API_VERSION_KPX            4
 #define KPX_CAPS_VERSION                1
-#define KPX_VERSION_STR                 "0.4.21"
+#define KPX_VERSION_STR                 "0.4.25"
 #define KPX_UPDATE_SITE_URL             "https://theboilerroom.party/"
 
 #ifndef MAX_MSGLEN

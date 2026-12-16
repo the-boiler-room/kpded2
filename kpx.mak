@@ -10,19 +10,19 @@ LIBS = ..\zlib\zlib.lib ws2_32.lib winmm.lib kernel32.lib user32.lib advapi32.li
 OBJS = \
 	$(OBJ)\q_shared.obj \
 	$(OBJ)\data-pool.obj $(OBJ)\maxminddb.obj \
-	$(OBJ)\cmd.obj $(OBJ)\cmodel.obj $(OBJ)\common.obj $(OBJ)\cvar.obj $(OBJ)\files.obj \
+	$(OBJ)\cmd.obj $(OBJ)\cl_votecore.obj $(OBJ)\cmodel.obj $(OBJ)\common.obj $(OBJ)\cvar.obj $(OBJ)\files.obj \
 	$(OBJ)\md4.obj $(OBJ)\mersennetwister.obj $(OBJ)\net_chan.obj $(OBJ)\pmove.obj $(OBJ)\redblack.obj \
 	$(OBJ)\sv_antilag.obj $(OBJ)\sv_ccmds.obj $(OBJ)\sv_ents.obj $(OBJ)\sv_game.obj \
-	$(OBJ)\sv_init.obj $(OBJ)\sv_main.obj $(OBJ)\sv_plugin.obj $(OBJ)\sv_send.obj $(OBJ)\sv_user.obj $(OBJ)\sv_world.obj \
+	$(OBJ)\sv_init.obj $(OBJ)\sv_main.obj $(OBJ)\sv_plugin.obj $(OBJ)\sv_send.obj $(OBJ)\sv_user.obj $(OBJ)\sv_vote.obj $(OBJ)\sv_world.obj \
 	$(OBJ)\conproc.obj $(OBJ)\net_wins.obj $(OBJ)\q_shwin.obj $(OBJ)\sys_win.obj
 
 LINK_OBJS = \
 	obj\q_shared.obj \
 	obj\data-pool.obj obj\maxminddb.obj \
-	obj\cmd.obj obj\cmodel.obj obj\common.obj obj\cvar.obj obj\files.obj \
+	obj\cmd.obj obj\cl_votecore.obj obj\cmodel.obj obj\common.obj obj\cvar.obj obj\files.obj \
 	obj\md4.obj obj\mersennetwister.obj obj\net_chan.obj obj\pmove.obj obj\redblack.obj \
 	obj\sv_antilag.obj obj\sv_ccmds.obj obj\sv_ents.obj obj\sv_game.obj \
-	obj\sv_init.obj obj\sv_main.obj obj\sv_plugin.obj obj\sv_send.obj obj\sv_user.obj obj\sv_world.obj \
+	obj\sv_init.obj obj\sv_main.obj obj\sv_plugin.obj obj\sv_send.obj obj\sv_user.obj obj\sv_vote.obj obj\sv_world.obj \
 	obj\conproc.obj obj\net_wins.obj obj\q_shwin.obj obj\sys_win.obj
 
 all: dirs $(OUT)\kpded2.exe plugins
@@ -40,11 +40,11 @@ nettest: dirs $(OUT)\kpx_net_test.exe
 
 plugintest: dirs plugins $(OUT)\kpx_plugin_test.exe
 
-$(OUT)\kpx_plugin_test.exe: kpx_plugin_test.c server\sv_plugin.c server\sv_plugin.h qcommon\files.c qcommon\redblack.c game\q_shared.c game\kp_plugin_api.h
+$(OUT)\kpx_plugin_test.exe: kpx_plugin_test.c server\sv_plugin.c server\sv_plugin.h qcommon\files.c qcommon\cl_votecore.c qcommon\redblack.c game\q_shared.c game\kp_plugin_api.h
 	@if not exist $(OUT)\testobj mkdir $(OUT)\testobj
 	cl /nologo /O2 /Oi /GS- /MT /W3 /arch:SSE2 /fp:precise /D KINGPIN /D DEDICATED_ONLY /D WIN32 /D NDEBUG /D _CRT_SECURE_NO_WARNINGS /D _CRT_NONSTDC_NO_DEPRECATE /Izlib /D TEST_PLUGIN_A /wd4244 /wd4305 /wd4018 /wd4996 /I. /LD /Fo$(OUT)\testobj\ /Fe$(OUT)\test_plug_a.dll kpx_plugin_test.c /link /MACHINE:X86 /SAFESEH:NO
 	cl /nologo /O2 /Oi /GS- /MT /W3 /arch:SSE2 /fp:precise /D KINGPIN /D DEDICATED_ONLY /D WIN32 /D NDEBUG /D _CRT_SECURE_NO_WARNINGS /D _CRT_NONSTDC_NO_DEPRECATE /Izlib /D TEST_PLUGIN_B /wd4244 /wd4305 /wd4018 /wd4996 /I. /LD /Fo$(OUT)\testobj\ /Fe$(OUT)\test_plug_b.dll kpx_plugin_test.c /link /MACHINE:X86 /SAFESEH:NO
-	cl /nologo /O2 /Oi /GS- /MT /W3 /arch:SSE2 /fp:precise /D KINGPIN /D DEDICATED_ONLY /D WIN32 /D NDEBUG /D _CRT_SECURE_NO_WARNINGS /D _CRT_NONSTDC_NO_DEPRECATE /Izlib /wd4244 /wd4305 /wd4018 /wd4996 /I. /Fo$(OUT)\testobj\ /Fe$@ kpx_plugin_test.c server\sv_plugin.c qcommon\files.c qcommon\redblack.c game\q_shared.c
+	cl /nologo /O2 /Oi /GS- /MT /W3 /arch:SSE2 /fp:precise /D KINGPIN /D DEDICATED_ONLY /D WIN32 /D NDEBUG /D _CRT_SECURE_NO_WARNINGS /D _CRT_NONSTDC_NO_DEPRECATE /Izlib /wd4244 /wd4305 /wd4018 /wd4996 /I. /Fo$(OUT)\testobj\ /Fe$@ kpx_plugin_test.c server\sv_plugin.c qcommon\files.c qcommon\cl_votecore.c qcommon\redblack.c game\q_shared.c
 
 $(OUT)\kpx_qbsp_test.exe: kpx_qbsp_test.c qcommon\cmodel.c game\q_shared.c qcommon\md4.c qcommon\qcommon.h qcommon\qfiles.h
 	@if not exist $(OUT)\testobj mkdir $(OUT)\testobj
@@ -71,6 +71,13 @@ $(OBJ)\data-pool.obj: geoip\data-pool.c
 
 $(OBJ)\maxminddb.obj: geoip\maxminddb.c
 	cl $(CPPFLAGS) /TP /Fo$@ /c geoip\maxminddb.c
+
+HDRS = \
+	game\q_shared.h game\game.h game\kp_plugin_api.h \
+	qcommon\qcommon.h qcommon\qfiles.h qcommon\kpx_proto.h qcommon\cl_votecore.h \
+	server\server.h server\sv_plugin.h server\sv_vote.h
+
+$(OBJS): $(HDRS)
 
 {qcommon}.c{$(OBJ)}.obj::
 	cl $(CFLAGS) /Fo$(OBJ)\ /c $<

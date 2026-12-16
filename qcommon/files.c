@@ -20,6 +20,9 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #include "qcommon.h"
 #include "redblack.h"
+#if KINGPIN
+#include "cl_votecore.h"
+#endif
 
 #if !defined(NO_ZLIB) && !KINGPIN
 #include "unzip.h"
@@ -2218,3 +2221,244 @@ void FS_InitFilesystem (void)
 		FS_AddPackDirs ();
 #endif
 }
+
+#if KINGPIN
+/*
+===========
+FS_ListMapsAll
+
+Returns a malloc'd array of bare map filenames ("kpdm1.bsp") discovered across
+every search directory and pack archive (ending with a NULL guard element,
+matching FS_ListFiles conventions so caller frees [0 .. *out_num - 2] and list).
+===========
+*/
+char **FS_ListMapsAll (int *out_num)
+{
+	searchpath_t	*s;
+	char			**list = NULL;
+	int				cap = 0, count = 0;
+
+	if (out_num)
+		*out_num = 0;
+
+	for (s = fs_searchpaths; s; s = s->next)
+	{
+		if (s->pack)
+		{
+			if (s->pack->rb)
+			{
+				const void *val;
+				for (val = rblookup (RB_LUFIRST, NULL, s->pack->rb);
+					val != NULL;
+					val = rblookup (RB_LUNEXT, val, s->pack->rb))
+				{
+					const char *name = (const char *)val;
+					size_t len;
+					if (Q_strncasecmp (name, "maps/", 5) != 0)
+						continue;
+					name += 5;
+					if (strchr (name, '/') || strchr (name, '\\'))
+						continue;
+					len = strlen (name);
+					if (len <= 4 || Q_stricmp (name + len - 4, ".bsp") != 0)
+						continue;
+					if (count + 2 > cap)
+					{
+						int ncap = cap ? cap * 2 : 256;
+						char **nlist = (char **)realloc (list, sizeof(char *) * (size_t)ncap);
+						if (!nlist)
+							break;
+						list = nlist;
+						cap = ncap;
+					}
+					list[count++] = strdup (name);
+				}
+			}
+		}
+		else if (s->filename[0])
+		{
+			char findname[1024];
+			char **dirnames;
+			int ndirs = 0, i;
+
+			Com_sprintf (findname, sizeof(findname), "%s/maps/*.bsp", s->filename);
+			dirnames = FS_ListFiles (findname, &ndirs, 0, SFF_SUBDIR | SFF_HIDDEN | SFF_SYSTEM);
+			if (dirnames)
+			{
+				for (i = 0; i < ndirs - 1; i++)
+				{
+					const char *base = dirnames[i];
+					const char *sl = strrchr (base, '/');
+					const char *bs = strrchr (base, '\\');
+					if (bs && (!sl || bs > sl))
+						sl = bs;
+					if (sl)
+						base = sl + 1;
+					if (base[0])
+					{
+						if (count + 2 > cap)
+						{
+							int ncap = cap ? cap * 2 : 256;
+							char **nlist = (char **)realloc (list, sizeof(char *) * (size_t)ncap);
+							if (!nlist)
+								break;
+							list = nlist;
+							cap = ncap;
+						}
+						list[count++] = strdup (base);
+					}
+					free (dirnames[i]);
+				}
+				free (dirnames);
+			}
+		}
+	}
+
+	if (!list || count == 0)
+	{
+		free (list);
+		return NULL;
+	}
+
+	list[count] = NULL;
+	if (out_num)
+		*out_num = count + 1;
+	return list;
+}
+
+#define KP_STOCK_MAP_MTIME	930700800u	/* 1999-06-30 00:00:00 UTC (Kingpin retail release) */
+
+static qboolean FS_PathIsStockPak0 (const char *pakpath)
+{
+	const char *base, *p;
+	size_t len;
+
+	if (!pakpath || !pakpath[0])
+		return false;
+	base = pakpath;
+	for (p = pakpath; *p; p++)
+	{
+		if (*p == '/' || *p == '\\')
+			base = p + 1;
+	}
+	len = strlen (base);
+	return (len == 8 && Q_stricmp (base, "pak0.pak") == 0) ? true : false;
+}
+
+static unsigned int FS_GetHandleMtime (FILE *f, const char *pakname)
+{
+	if (pakname && FS_PathIsStockPak0 (pakname))
+		return KP_STOCK_MAP_MTIME;
+	if (!f)
+		return 0u;
+#ifdef _WIN32
+	{
+		struct __stat64 st;
+		int fd = _fileno (f);
+		if (fd >= 0 && _fstat64 (fd, &st) == 0 && st.st_mtime >= 852076800 && st.st_mtime <= 4294967000LL)
+			return (unsigned int)st.st_mtime;
+	}
+#else
+	{
+		struct stat st;
+		int fd = fileno (f);
+		if (fd >= 0 && fstat (fd, &st) == 0 && st.st_mtime >= 852076800 && (unsigned long long)st.st_mtime <= 4294967000ULL)
+			return (unsigned int)st.st_mtime;
+	}
+#endif
+	return 0u;
+}
+
+/*
+===========
+FS_ReadBspMetaEx
+
+Reads only the 16-byte BSP header + LUMP_ENTITIES (works for loose .bsp and .pak entries,
+and both IBSP and QBSP v38) to extract worldspawn "message", gamemode spawn flags, and
+file modification timestamp.
+===========
+*/
+qboolean FS_ReadBspMetaEx (const char *bspname, char *out_title, int title_size, int *out_flags, unsigned int *out_mtime)
+{
+	char		path[MAX_QPATH];
+	FILE		*f = NULL;
+	qboolean	closeHandle = true;
+	int			filelen;
+	long		base_ofs;
+	int			hdr[4];
+	int			read_len;
+	char		*buf;
+
+	if (out_title && title_size > 0)
+		out_title[0] = 0;
+	if (out_flags)
+		*out_flags = 0;
+	if (out_mtime)
+		*out_mtime = 0u;
+	if (!bspname || !bspname[0])
+		return false;
+
+	Com_sprintf (path, sizeof(path), "maps/%s.bsp", bspname);
+	filelen = FS_FOpenFile (path, &f, HANDLE_OPEN, &closeHandle);
+	if (filelen < 16 || !f)
+	{
+		if (f && closeHandle)
+			FS_FCloseFile (f);
+		return false;
+	}
+
+	base_ofs = ftell (f);
+	if (base_ofs < 0 || fread (hdr, sizeof(int), 4, f) != 4)
+	{
+		if (closeHandle)
+			FS_FCloseFile (f);
+		return false;
+	}
+
+	if ((hdr[0] != IDBSPHEADER && hdr[0] != IDQBSPHEADER) || hdr[1] != BSPVERSION)
+	{
+		if (closeHandle)
+			FS_FCloseFile (f);
+		return false;
+	}
+
+	if (out_mtime)
+		*out_mtime = FS_GetHandleMtime (f, lastpakfile);
+
+	if (hdr[2] < 16 || hdr[3] <= 0 || hdr[2] + hdr[3] > filelen)
+	{
+		if (closeHandle)
+			FS_FCloseFile (f);
+		return true;
+	}
+
+	read_len = hdr[3];
+	if (read_len > 524288)
+		read_len = 524288;
+
+	buf = (char *)malloc ((size_t)read_len + 1);
+	if (!buf)
+	{
+		if (closeHandle)
+			FS_FCloseFile (f);
+		return true;
+	}
+
+	if (fseek (f, base_ofs + hdr[2], SEEK_SET) == 0
+		&& (int)fread (buf, 1, (size_t)read_len, f) == read_len)
+	{
+		buf[read_len] = 0;
+		KP_Vote_ParseEntLump (buf, read_len, out_title, title_size, out_flags);
+	}
+
+	free (buf);
+	if (closeHandle)
+		FS_FCloseFile (f);
+	return true;
+}
+
+qboolean FS_ReadBspMeta (const char *bspname, char *out_title, int title_size, int *out_flags)
+{
+	return FS_ReadBspMetaEx (bspname, out_title, title_size, out_flags, NULL);
+}
+#endif

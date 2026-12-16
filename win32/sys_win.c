@@ -645,10 +645,7 @@ void Sys_UpdateConsoleBuffer (void)
 
 		// MH: scroll to end if there's no selection, else restore the selection
 		if (sel[0] == sel[1] || sel[0] < 0)
-		{
-			SendDlgItemMessage(hwnd_Server, IDC_CONSOLE, EM_SETSEL, (WPARAM)-1, (LPARAM)-1);
 			SendDlgItemMessage(hwnd_Server, IDC_CONSOLE, WM_VSCROLL, SB_BOTTOM, 0);
-		}
 		else
 			SendDlgItemMessage(hwnd_Server, IDC_CONSOLE, EM_SETSEL, sel[0], sel[1]);
 	}

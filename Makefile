@@ -2,9 +2,9 @@ VPATH=game geoip linux qcommon server
 KPBUILDPATH=obj/kp
 Q2BUILDPATH=obj/q2
 
-ALLSRC:=cmd.c cmodel.c common.c cvar.c files.c md4.c net_chan.c \
+ALLSRC:=cmd.c cl_votecore.c cmodel.c common.c cvar.c files.c md4.c net_chan.c \
 	     mersennetwister.c redblack.c sv_antilag.c sv_ccmds.c sv_ents.c sv_game.c \
-	     sv_init.c sv_main.c sv_send.c sv_user.c sv_world.c q_shlinux.c \
+	     sv_init.c sv_main.c sv_send.c sv_user.c sv_vote.c sv_world.c q_shlinux.c \
 	     sys_linux.c glob.c net_udp.c q_shared.c pmove.c \
 	     maxminddb.c data-pool.c
 Q2SRC:=crc.c ioapi.c unzip.c

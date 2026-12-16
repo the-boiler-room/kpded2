@@ -520,6 +520,7 @@ static void SV_SpawnServer (const char *server, const char *spawnpoint, server_s
 #if KINGPIN
 	// clear download cache
 	ClearCachedDownloads();
+	SV_Vote_Reset ();
 #endif
 
 #if !KINGPIN

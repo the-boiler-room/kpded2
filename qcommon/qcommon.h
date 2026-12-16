@@ -1103,6 +1103,9 @@ const char	*FS_GetModStackString (void);
 qboolean	FS_IsMountedPackDir (const char *dir);
 int			FS_OpenFileInModDir (const char *moddir, const char *relpath, FILE **file, int openHandle, qboolean *closeHandle);
 qboolean	FS_FindFileOwnerModDir (const char *relpath, char *out_moddir, int out_size);
+char		**FS_ListMapsAll (int *out_num);
+qboolean	FS_ReadBspMeta (const char *bspname, char *out_title, int title_size, int *out_flags);
+qboolean	FS_ReadBspMetaEx (const char *bspname, char *out_title, int title_size, int *out_flags, unsigned int *out_mtime);
 #endif
 
 qboolean FS_ExistsInGameDir (char *filename);

@@ -1259,10 +1259,13 @@ void SV_ClientBegin (client_t *cl)
 
 	// MH: set framenum divisor
 	cl->framediv = sv_fps->intvalue / cl->settings[CLSET_FPS];
+	if (cl->framediv < 1)
+		cl->framediv = 1;
 
 	cl->downloadsize = 0;
 
 	cl->state = cs_spawned;
+	SV_AutoRecordCheckHumans ();
 
 	// MH: reset client-private entity information
 	if (cl->entity_state && cl->entity_state_count > 0)
@@ -1347,6 +1350,7 @@ void SV_ClientBegin (client_t *cl)
 #if KINGPIN
 	SV_SendKPXOptionsToClient (cl);
 	SV_ItemTimers_SyncClient (cl);
+	SV_Vote_ClientBegin (cl);
 #endif
 
 	//r1: this is in bad place
@@ -2990,6 +2994,8 @@ void SetClientUpdateRate(client_t *cl, int fps)
 	}
 	cl->settings[CLSET_FPS] = fps;
 	cl->framediv = sv_fps->intvalue / fps;
+	if (cl->framediv < 1)
+		cl->framediv = 1;
 
 #if KINGPIN
 	cl->edict->client->framerate = fps;
@@ -3019,6 +3025,10 @@ static void SV_Patched_f (void)
 	{
 		if (svs.game_features & GMF_VARIABLE_FPS)
 			SetClientUpdateRate(sv_client, atoi(Cmd_Argv(2)));
+	}
+	else
+	{
+		SV_Vote_HandlePatchCmd (sv_client);
 	}
 }
 #endif
@@ -3345,7 +3355,12 @@ static void SV_ExecuteUserCommand (char *s)
 
 	//r1ch: pointless if !u->name, why would we be here?
 	if (sv.state == ss_game)
-		ge->ClientCommand (sv_player);
+	{
+#if KINGPIN
+		if (!SV_Vote_HandleClientCmd (sv_client))
+#endif
+			ge->ClientCommand (sv_player);
+	}
 }
 
 /*

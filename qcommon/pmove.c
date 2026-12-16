@@ -56,7 +56,7 @@ static qboolean PM_EasyLaddersEnabled (void)
 {
 	static cvar_t *cv_easy_ladders = NULL;
 	if (!cv_easy_ladders)
-		cv_easy_ladders = Cvar_Get ("sv_easy_ladders", "0", 0);
+		cv_easy_ladders = Cvar_Get ("sv_easy_ladders", "1", 0);
 	return (cv_easy_ladders && cv_easy_ladders->value != 0.0f) ? true : false;
 }
 
