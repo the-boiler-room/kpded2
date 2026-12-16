@@ -1070,13 +1070,16 @@ int KP_Vote_IsSafeServerCvar (const char *name, const char *value)
 		"sv_melee_cone", "sv_flame_hit", "sv_item_timers",
 		"sv_activate_range", "sv_fast_respawn",
 		"sv_fall_impact", "sv_magmod_drop_invuln", "sv_persist_pistol_mods",
-		"sv_team_outline",
+		"sv_team_outline", "sv_antilag",
+		"sv_dm_spawn_fix", "sv_allow_dm_entities", "sv_dm_cutscenes",
 		"sv_respawn_time", "sv_respawn_armor", "sv_respawn_health",
 		"sv_respawn_mods", "sv_respawn_weapons", "sv_respawn_ammo",
 		"sv_respawn_powerups",
 		"g_cashspawndelay", "g_select_empty",
+		"g_props_model", "g_entity_scale", "g_unrestricted_keys",
 		"teamplay", "anti_spawncamp", "no_spec", "realmode",
-		"idle_client", "antilag", "weapon_spawn_delay",
+		"idle_client", "antilag", "props", "bonus", "no_zoom",
+		"weapon_spawn_delay",
 		"sv_killer_health", "sv_killer_armor",
 		"sv_ragdoll_corpses", "sv_gore",
 		NULL
@@ -1135,6 +1138,11 @@ int KP_Vote_IsSafeServerCvar (const char *name, const char *value)
 		if (strcmp (blk, "kick") == 0)
 		{
 			if (VoteEqCI (name, "crash_kick"))
+				continue;
+		}
+		if (strcmp (blk, "key") == 0)
+		{
+			if (VoteEqCI (name, "g_unrestricted_keys"))
 				continue;
 		}
 		if (strcmp (blk, "ip") == 0)

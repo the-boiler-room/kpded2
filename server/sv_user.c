@@ -3239,6 +3239,12 @@ static void SV_ExecuteUserCommand (char *s)
 		&& Q_stricmp(Cvar_VariableString("gamedir"), "crash") != 0)
 		return;
 
+	if (!strcmp(Cmd_Argv(0), "putaway") && SV_Vote_TextMenuActive (sv_client))
+	{
+		SV_Vote_HandleClientCmd (sv_client);
+		return;
+	}
+
 	// MH: open options menu even if scoreboard is showing when Esc key is pressed (unless disabled by game)
 	if (!strcmp(Cmd_Argv(0), "putaway") && !(sv_client->edict->client->ps.stats[STAT_LAYOUTS] & 6))
 	{

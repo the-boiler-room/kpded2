@@ -1,0 +1,766 @@
+/*
+ * sv_vote_test.c: Offline unit tests for kpded2 server-side voting engine:
+ *   - Non-KPX weapon-key paginated text vote menu ("vote")
+ *   - Stock Kingpin (1-8) and Crash weapon aliases + console digits/slot/putaway
+ *   - Map-vote console exception ("votemap <mapname>")
+ *   - Mode-filtered Server Options pagination, toggles, choice pickers, numeric presets
+ *   - JoyBots Bot Options submenu & game-DLL command forwarding
+ *   - Kick Player pagination & Switch Server (`sv_vote_servers`) pagination
+ *   - Active-vote Yes/No/Abstain menu & vote-end cleanup
+ *   - Centerprint refresh (no console spam), 30s timeout, disconnect/reset cleanup
+ *   - KPX client bare "vote" -> stuffed "votemenu\n"
+ *   - `votecommands` / `votecmds` output on KPX & non-KPX clients (with/without JoyBots)
+ *   - Bare `voteset` option listing & non-regression of `vote set`, `vote bots`, `yes`/`no`
+ */
+#include "server.h"
+#include "../qcommon/cl_votecore.h"
+#include "sv_vote.h"
+
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* ---- Minimal engine globals & mock state ---- */
+server_static_t	svs;
+server_t		sv;
+cvar_t			*maxclients = NULL;
+game_export_t	*ge = NULL;
+client_t		*sv_client = NULL;
+edict_t			*sv_player = NULL;
+
+static client_t			mock_clients[32];
+static edict_t			mock_edicts[33];
+static struct gclient_s	mock_gclients[32];
+static game_export_t	mock_ge;
+
+#define MAX_MOCK_CVARS 128
+static cvar_t	mock_cvars[MAX_MOCK_CVARS];
+static char		mock_cvar_names[MAX_MOCK_CVARS][64];
+static char		mock_cvar_vals[MAX_MOCK_CVARS][256];
+static int		mock_cvar_count = 0;
+
+static char		mock_gamedir[64] = "main";
+static int		mock_now_ms = 1000;
+
+/* Captured outputs */
+static char		cap_centerprint[16][1024];
+static int		cap_centerprint_slot[16];
+static int		cap_centerprint_count = 0;
+
+static char		cap_stufftext[16][256];
+static int		cap_stufftext_slot[16];
+static int		cap_stufftext_count = 0;
+
+static char		cap_client_print[8192];
+static int		cap_client_print_chunks = 0;
+static int		cap_client_print_max_chunk = 0;
+
+static char		cap_broadcast[4096];
+static char		cap_cbuf[1024];
+static char		cap_game_cmds[16][128];
+static int		cap_game_cmd_count = 0;
+static int		cap_dropped_slot = -1;
+
+static int		msg_cur_type = -1;
+static char		msg_cur_str[1024];
+
+/* Mock tokenizer (matching Quake2/Kingpin Cmd_TokenizeString) */
+static int		mock_argc = 0;
+static char		mock_argv[16][128];
+static char		mock_args_str[256];
+
+static void Mock_ResetCaptures (void)
+{
+	cap_centerprint_count = 0;
+	cap_stufftext_count = 0;
+	cap_client_print[0] = 0;
+	cap_client_print_chunks = 0;
+	cap_client_print_max_chunk = 0;
+	cap_broadcast[0] = 0;
+	cap_cbuf[0] = 0;
+	cap_game_cmd_count = 0;
+	cap_dropped_slot = -1;
+}
+
+static void Mock_ClearCvars (void)
+{
+	mock_cvar_count = 0;
+	memset (mock_cvars, 0, sizeof(mock_cvars));
+}
+
+cvar_t *Cvar_FindVar (const char *var_name)
+{
+	int i;
+	if (!var_name)
+		return NULL;
+	for (i = 0; i < mock_cvar_count; i++)
+	{
+		if (Q_stricmp (mock_cvars[i].name, var_name) == 0)
+			return &mock_cvars[i];
+	}
+	return NULL;
+}
+
+cvar_t * EXPORT Cvar_Get (const char *var_name, const char *value, int flags)
+{
+	cvar_t *v = Cvar_FindVar (var_name);
+	if (v)
+		return v;
+	if (mock_cvar_count >= MAX_MOCK_CVARS)
+		return NULL;
+	v = &mock_cvars[mock_cvar_count];
+	strncpy (mock_cvar_names[mock_cvar_count], var_name, 63);
+	mock_cvar_names[mock_cvar_count][63] = 0;
+	strncpy (mock_cvar_vals[mock_cvar_count], value ? value : "", 255);
+	mock_cvar_vals[mock_cvar_count][255] = 0;
+	v->name = mock_cvar_names[mock_cvar_count];
+	v->string = mock_cvar_vals[mock_cvar_count];
+	v->flags = flags;
+	v->value = (float)atof (v->string);
+	v->intvalue = atoi (v->string);
+	v->modified = false;
+	mock_cvar_count++;
+	return v;
+}
+
+cvar_t * EXPORT Cvar_Set (const char *var_name, const char *value)
+{
+	cvar_t *v = Cvar_FindVar (var_name);
+	if (!v)
+		return Cvar_Get (var_name, value, 0);
+	strncpy (v->string, value ? value : "", 255);
+	v->string[255] = 0;
+	v->value = (float)atof (v->string);
+	v->intvalue = atoi (v->string);
+	v->modified = true;
+	return v;
+}
+
+int Cvar_IntValue (const char *var_name)
+{
+	cvar_t *v = Cvar_FindVar (var_name);
+	return v ? v->intvalue : 0;
+}
+
+const char *Cvar_VariableString (const char *var_name)
+{
+	cvar_t *v = Cvar_FindVar (var_name);
+	return (v && v->string) ? v->string : "";
+}
+
+int EXPORT Cmd_Argc (void) { return mock_argc; }
+char * EXPORT Cmd_Argv (int arg) { return (arg >= 0 && arg < mock_argc) ? mock_argv[arg] : ""; }
+char * EXPORT Cmd_Args (void) { return mock_args_str; }
+
+void Cmd_TokenizeString (char *text, qboolean macroExpand)
+{
+	const char *p = text ? text : "";
+	(void)macroExpand;
+	mock_argc = 0;
+	mock_args_str[0] = 0;
+
+	while (*p && mock_argc < 16)
+	{
+		int n = 0;
+		while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n')
+			p++;
+		if (!*p)
+			break;
+		if (mock_argc == 1)
+		{
+			strncpy (mock_args_str, p, sizeof(mock_args_str) - 1);
+			mock_args_str[sizeof(mock_args_str) - 1] = 0;
+		}
+		if (*p == '"')
+		{
+			p++;
+			while (*p && *p != '"' && n + 1 < 128)
+				mock_argv[mock_argc][n++] = *p++;
+			if (*p == '"')
+				p++;
+		}
+		else
+		{
+			while (*p && *p != ' ' && *p != '\t' && *p != '\r' && *p != '\n' && n + 1 < 128)
+				mock_argv[mock_argc][n++] = *p++;
+		}
+		mock_argv[mock_argc][n] = 0;
+		mock_argc++;
+	}
+}
+
+void MSG_BeginWriting (int c)
+{
+	msg_cur_type = c;
+	msg_cur_str[0] = 0;
+}
+
+void MSG_WriteString (const char *s)
+{
+	strncpy (msg_cur_str, s ? s : "", sizeof(msg_cur_str) - 1);
+	msg_cur_str[sizeof(msg_cur_str) - 1] = 0;
+}
+
+void SV_AddMessage (client_t *cl, qboolean reliable)
+{
+	int slot = cl ? (int)(cl - svs.clients) : -1;
+	(void)reliable;
+	if (msg_cur_type == svc_centerprint && cap_centerprint_count < 16)
+	{
+		strncpy (cap_centerprint[cap_centerprint_count], msg_cur_str, sizeof(cap_centerprint[0]) - 1);
+		cap_centerprint[cap_centerprint_count][sizeof(cap_centerprint[0]) - 1] = 0;
+		cap_centerprint_slot[cap_centerprint_count] = slot;
+		cap_centerprint_count++;
+	}
+	else if (msg_cur_type == svc_stufftext && cap_stufftext_count < 16)
+	{
+		strncpy (cap_stufftext[cap_stufftext_count], msg_cur_str, sizeof(cap_stufftext[0]) - 1);
+		cap_stufftext[cap_stufftext_count][sizeof(cap_stufftext[0]) - 1] = 0;
+		cap_stufftext_slot[cap_stufftext_count] = slot;
+		cap_stufftext_count++;
+	}
+}
+
+void SV_ClientPrintf (client_t *cl, int level, const char *fmt, ...)
+{
+	va_list ap;
+	char buf[2048];
+	size_t cur, add;
+	(void)cl;
+	(void)level;
+	va_start (ap, fmt);
+	vsnprintf (buf, sizeof(buf) - 1, fmt, ap);
+	va_end (ap);
+	buf[sizeof(buf) - 1] = 0;
+	add = strlen (buf);
+	cap_client_print_chunks++;
+	if ((int)add > cap_client_print_max_chunk)
+		cap_client_print_max_chunk = (int)add;
+	cur = strlen (cap_client_print);
+	if (cur + add + 1 < sizeof(cap_client_print))
+		memcpy (cap_client_print + cur, buf, add + 1);
+}
+
+void EXPORT SV_BroadcastPrintf (int level, const char *fmt, ...)
+{
+	va_list ap;
+	char buf[1024];
+	size_t cur, add;
+	(void)level;
+	va_start (ap, fmt);
+	vsnprintf (buf, sizeof(buf) - 1, fmt, ap);
+	va_end (ap);
+	buf[sizeof(buf) - 1] = 0;
+	cur = strlen (cap_broadcast);
+	add = strlen (buf);
+	if (cur + add + 1 < sizeof(cap_broadcast))
+		memcpy (cap_broadcast + cur, buf, add + 1);
+}
+
+void SV_DropClient (client_t *drop, qboolean notify)
+{
+	(void)notify;
+	if (drop)
+	{
+		cap_dropped_slot = (int)(drop - svs.clients);
+		drop->state = cs_free;
+	}
+}
+
+void EXPORT Com_Printf (const char *fmt, int logtype, ...)
+{
+	(void)fmt;
+	(void)logtype;
+}
+
+void EXPORT Cbuf_AddText (const char *text)
+{
+	size_t cur = strlen (cap_cbuf);
+	size_t add = text ? strlen (text) : 0;
+	if (text && cur + add + 1 < sizeof(cap_cbuf))
+		memcpy (cap_cbuf + cur, text, add + 1);
+}
+
+char *EXPORT FS_Gamedir (void) { return mock_gamedir; }
+void FS_CreatePath (char *path) { (void)path; }
+int EXPORT FS_LoadFile (const char *path, void **buffer) { (void)path; if (buffer) *buffer = NULL; return -1; }
+void EXPORT FS_FreeFile (void *buffer) { (void)buffer; }
+
+static char *mock_map_files[] = {
+	"kpdm1.bsp", "kpdm2.bsp", "kpdm3.bsp", "kpdm4.bsp", "kpdm5.bsp",
+	"team_rc.bsp", "team_sr.bsp", "bom_factory.bsp", NULL
+};
+
+char **FS_ListMapsAll (int *out_num)
+{
+	int n = 8, i;
+	char **arr = (char **)malloc (sizeof(char *) * (size_t)(n + 1));
+	for (i = 0; i < n; i++)
+		arr[i] = _strdup (mock_map_files[i]);
+	arr[n] = NULL;
+	if (out_num)
+		*out_num = n + 1;
+	return arr;
+}
+
+qboolean FS_ReadBspMetaEx (const char *bspname, char *out_title, int title_size, int *out_flags, unsigned int *out_mtime)
+{
+	if (!bspname || !bspname[0])
+		return false;
+	if (out_title && title_size > 0)
+	{
+		strncpy (out_title, bspname, (size_t)(title_size - 1));
+		out_title[title_size - 1] = 0;
+	}
+	if (out_flags)
+	{
+		if (strncmp (bspname, "bom_", 4) == 0)
+			*out_flags = KP_MAPFLAG_CRASH;
+		else if (strncmp (bspname, "team_", 5) == 0)
+			*out_flags = KP_MAPFLAG_BAGMAN | KP_MAPFLAG_DM;
+		else
+			*out_flags = KP_MAPFLAG_DM;
+	}
+	if (out_mtime)
+		*out_mtime = 1700000000u;
+	return true;
+}
+
+qboolean NET_StringToAdr (const char *s, netadr_t *a)
+{
+	if (!s || !a || !KP_Vote_ServerAddrSafe (s))
+		return false;
+	memset (a, 0, sizeof(*a));
+	a->type = NA_IP;
+	a->ip[0] = 10; a->ip[1] = 0; a->ip[2] = 0; a->ip[3] = 1;
+	a->port = 31510;
+	return true;
+}
+
+int Sys_Milliseconds (void) { return mock_now_ms; }
+void Sys_DebugBreak (void) { abort (); }
+
+static void IMPORT Mock_GameClientCommand (edict_t *ent)
+{
+	int a;
+	char line[128];
+	(void)ent;
+	line[0] = 0;
+	for (a = 0; a < Cmd_Argc (); a++)
+	{
+		if (a > 0 && strlen (line) + 2 < sizeof(line))
+			strcat (line, " ");
+		strncat (line, Cmd_Argv (a), sizeof(line) - strlen (line) - 1);
+	}
+	if (cap_game_cmd_count < 16)
+		strcpy (cap_game_cmds[cap_game_cmd_count++], line);
+}
+
+/* ---- Helpers ---- */
+static int g_pass = 0;
+static int g_fail = 0;
+
+#define CHECK(cond, msg) do { \
+	if (cond) { g_pass++; } \
+	else { g_fail++; fprintf(stderr, "FAIL [line %d]: %s\n", __LINE__, (msg)); } \
+} while (0)
+
+static qboolean SendCmd (client_t *cl, const char *cmdline)
+{
+	char buf[256];
+	strncpy (buf, cmdline, sizeof(buf) - 1);
+	buf[sizeof(buf) - 1] = 0;
+	sv_client = cl;
+	sv_player = cl->edict;
+	Cmd_TokenizeString (buf, false);
+	return SV_Vote_HandleClientCmd (cl);
+}
+
+static void AssertCenterprintGeometry (const char *cp, const char *ctx)
+{
+	const char *p = cp;
+	int lines = 0;
+	int max_cols = 0;
+	int cur_cols = 0;
+
+	while (*p)
+	{
+		if (*p == '\n')
+		{
+			if (cur_cols > max_cols) max_cols = cur_cols;
+			cur_cols = 0;
+			lines++;
+		}
+		else
+		{
+			cur_cols++;
+		}
+		p++;
+	}
+	if (cur_cols > 0)
+	{
+		if (cur_cols > max_cols) max_cols = cur_cols;
+		lines++;
+	}
+	if (lines > 12 || max_cols > 40)
+	{
+		g_fail++;
+		fprintf (stderr, "FAIL [%s]: centerprint geometry lines=%d (max 12), max_cols=%d (max 40)\n%s\n",
+			ctx, lines, max_cols, cp);
+	}
+	else
+	{
+		g_pass++;
+	}
+}
+
+static void SetupWorld (const char *gdir, int dm, int tp, int num_humans, qboolean with_bots)
+{
+	int i;
+
+	Mock_ClearCvars ();
+	Mock_ResetCaptures ();
+	memset (&svs, 0, sizeof(svs));
+	memset (&sv, 0, sizeof(sv));
+	memset (mock_clients, 0, sizeof(mock_clients));
+	memset (mock_edicts, 0, sizeof(mock_edicts));
+	memset (mock_gclients, 0, sizeof(mock_gclients));
+	memset (&mock_ge, 0, sizeof(mock_ge));
+
+	mock_ge.ClientCommand = Mock_GameClientCommand;
+	ge = &mock_ge;
+
+	strncpy (mock_gamedir, gdir, sizeof(mock_gamedir) - 1);
+	mock_gamedir[sizeof(mock_gamedir) - 1] = 0;
+	strcpy (sv.name, "kpdm1");
+	sv.state = ss_game;
+	svs.clients = mock_clients;
+	svs.realtime = 10000;
+	mock_now_ms = 10000;
+
+	maxclients = Cvar_Get ("maxclients", "16", 0);
+	Cvar_Get ("deathmatch", dm ? "1" : "0", 0);
+	Cvar_Get ("teamplay", va ("%d", tp), 0);
+	if (with_bots)
+	{
+		Cvar_Get ("jb_enable", "1", 0);
+		Cvar_Get ("jb_skill", "1.00", 0);
+		Cvar_Get ("jb_chat", "1", 0);
+	}
+
+	SV_Vote_Init ();
+
+	for (i = 0; i < num_humans && i < 16; i++)
+	{
+		mock_clients[i].state = cs_spawned;
+		Com_sprintf (mock_clients[i].name, sizeof(mock_clients[i].name), "Player%d", i);
+		mock_clients[i].edict = &mock_edicts[i + 1];
+		mock_clients[i].edict->client = &mock_gclients[i];
+		mock_clients[i].has_vote_proto = false;
+		SV_Vote_ClientBegin (&mock_clients[i]);
+	}
+}
+
+int main (int argc, char **argv)
+{
+	qboolean dump = (argc >= 2 && strcmp (argv[1], "--dump") == 0) ? true : false;
+	/* 1. Bare 'vote' on KPX client -> stuffs votemenu, does NOT open text menu */
+	SetupWorld ("main", 1, 0, 2, false);
+	mock_clients[0].has_vote_proto = true;
+	CHECK (SendCmd (&mock_clients[0], "vote") == true, "KPX bare vote handled");
+	CHECK (!SV_Vote_TextMenuActive (&mock_clients[0]), "KPX client must not open text menu");
+	CHECK (cap_stufftext_count == 1 && strcmp (cap_stufftext[0], "votemenu\n") == 0,
+		"KPX bare vote stuffs votemenu");
+
+	/* 2. Bare 'vote' on non-KPX client opens text menu & weapon keys are only swallowed while open */
+	SetupWorld ("main", 1, 0, 2, false);
+	CHECK (SendCmd (&mock_clients[0], "use pipe") == false, "use pipe NOT swallowed when menu closed");
+	Mock_ResetCaptures ();
+	CHECK (SendCmd (&mock_clients[0], "vote") == true, "non-KPX bare vote opens menu");
+	CHECK (SV_Vote_TextMenuActive (&mock_clients[0]), "non-KPX text menu active");
+	CHECK (cap_centerprint_count == 1, "opening menu emits svc_centerprint");
+	AssertCenterprintGeometry (cap_centerprint[0], "root DM");
+	CHECK (strstr (cap_centerprint[0], "=== VOTE MENU ===") != NULL, "root header present");
+	CHECK (strstr (cap_centerprint[0], "1. Change Map (votemap <name>)") != NULL, "root option 1 is Change Map hint");
+	CHECK (strstr (cap_centerprint[0], "Bot Options") == NULL, "Bot Options hidden when JoyBots inactive");
+	CHECK (strstr (cap_centerprint[0], "Switch Server") == NULL, "Switch Server hidden when sv_vote_servers empty");
+	CHECK (strstr (cap_centerprint[0], "8. Close Menu") != NULL, "8. Close Menu present");
+
+	/* 3. Pressing 1 (use pipe) on Root triggers Map Vote console exception */
+	SV_Vote_Frame (); /* finishes background map scan */
+	Mock_ResetCaptures ();
+	CHECK (SendCmd (&mock_clients[0], "use pipe") == true, "use pipe swallowed while menu open");
+	CHECK (!SV_Vote_TextMenuActive (&mock_clients[0]), "menu closes after map vote exception");
+	CHECK (cap_centerprint_count == 1 && strstr (cap_centerprint[0], "votemap <mapname>") != NULL,
+		"map vote centerprint tells player to use votemap <mapname>");
+	CHECK (strstr (cap_client_print, "Usage: votemap <mapname>") != NULL, "map vote console usage printed");
+	CHECK (strstr (cap_client_print, "kpdm1") != NULL, "sample DM map listed in console");
+	CHECK (SendCmd (&mock_clients[0], "use pipe") == false, "use pipe passes through after menu closed");
+
+	/* 4. Server Options pagination (Next/Prev via weapon keys 7/6 & weapnext/weapprev), Toggle, & Choice picker */
+	SetupWorld ("crash", 1, 4, 2, true);
+	Cvar_Get ("crash_sniper_hs", "0", 0);
+	Cvar_Get ("crash_pointblank_2x", "1", 0);
+	Cvar_Get ("sv_auto_balance", "1", 0);
+	Mock_ResetCaptures ();
+	SendCmd (&mock_clients[0], "vote");
+	CHECK (strstr (cap_centerprint[0], "3. Bot Options") != NULL, "Bot Options shown when JoyBots active");
+	Mock_ResetCaptures ();
+	CHECK (SendCmd (&mock_clients[0], "use pistol") == true, "key 2 opens Server Options");
+	AssertCenterprintGeometry (cap_centerprint[0], "Crash Server Options p1");
+	CHECK (strstr (cap_centerprint[0], "=== SERVER OPTIONS (1/8) ===") != NULL, "Crash options page 1/8");
+	CHECK (strstr (cap_centerprint[0], "1. Map Time Limit") != NULL, "Crash Map Time Limit listed");
+	CHECK (strstr (cap_centerprint[0], "7. Next") != NULL, "Next Page hint on page 1");
+	CHECK (strstr (cap_centerprint[0], "6. Prev") == NULL, "No Prev hint on page 1");
+
+	/* Advance to page 2 using Crash weapon 7 ("use sniper") */
+	Mock_ResetCaptures ();
+	CHECK (SendCmd (&mock_clients[0], "use sniper") == true, "Crash weapon 7 (use sniper) -> Next Page");
+	AssertCenterprintGeometry (cap_centerprint[0], "Crash Server Options p2");
+	CHECK (strstr (cap_centerprint[0], "=== SERVER OPTIONS (2/8) ===") != NULL, "Advanced to page 2/8");
+	CHECK (strstr (cap_centerprint[0], "6. Prev  7. Next  8. Back") != NULL, "Middle page shows Prev+Next+Back");
+	CHECK (strstr (cap_centerprint[0], "1. Sniper 1-Shot HS [OFF]") != NULL, "Sniper 1-Shot HS [OFF] on page 2 slot 1");
+	CHECK (strstr (cap_centerprint[0], "2. Player Kicks [ON]") != NULL, "Player Kicks [ON] on page 2 slot 2");
+	CHECK (strstr (cap_centerprint[0], "3. Team Radar Blips [ON]") != NULL, "Team Radar Blips [ON] on page 2 slot 3");
+	CHECK (strstr (cap_centerprint[0], "4. Teammate Outlines [OFF]") != NULL, "Teammate Outlines [OFF] on page 2 slot 4");
+	CHECK (strstr (cap_centerprint[0], "5. Bots Can Be VIP [OFF]") != NULL, "Bots Can Be VIP [OFF] on page 2 slot 5");
+
+	/* Go back to page 1 via Crash weapon 6 ("use projectile") then forward to page 3 via weapnext */
+	Mock_ResetCaptures ();
+	CHECK (SendCmd (&mock_clients[0], "use projectile") == true, "Crash weapon 6 (use projectile) -> Prev Page");
+	CHECK (strstr (cap_centerprint[0], "=== SERVER OPTIONS (1/8) ===") != NULL, "Returned to page 1/8");
+	Mock_ResetCaptures ();
+	CHECK (SendCmd (&mock_clients[0], "weapnext") == true, "weapnext -> Next Page");
+	CHECK (strstr (cap_centerprint[0], "=== SERVER OPTIONS (2/8) ===") != NULL, "weapnext advanced to page 2/8");
+	Mock_ResetCaptures ();
+	CHECK (SendCmd (&mock_clients[0], "weapnext") == true, "weapnext -> Page 3");
+	AssertCenterprintGeometry (cap_centerprint[0], "Crash Server Options p3");
+	CHECK (strstr (cap_centerprint[0], "=== SERVER OPTIONS (3/8) ===") != NULL, "weapnext advanced to page 3/8");
+	CHECK (strstr (cap_centerprint[0], "1. Bots Carry Bomb [ON]") != NULL, "Bots Carry Bomb [ON] on page 3 slot 1");
+	CHECK (strstr (cap_centerprint[0], "2. 2x Point Blank [Shotgun]") != NULL, "2x Point Blank [Shotgun] on page 3 slot 2");
+
+	/* Pick Choice option (slot 2 = crash_pointblank_2x) -> opens mini choice picker -> pick 3 (All) */
+	Mock_ResetCaptures ();
+	CHECK (SendCmd (&mock_clients[0], "use pistol") == true, "key 2 opens 2x Point Blank choice picker");
+	AssertCenterprintGeometry (cap_centerprint[0], "2x Point Blank choice picker");
+	CHECK (strstr (cap_centerprint[0], "2. Shotgun [now]") != NULL, "Current choice marked [now]");
+	CHECK (strstr (cap_centerprint[0], "3. All") != NULL, "Option 3 is All");
+	Mock_ResetCaptures ();
+	CHECK (SendCmd (&mock_clients[0], "use shotgun") == true, "picking 3 calls vote for crash_pointblank_2x=2");
+	CHECK (!SV_Vote_TextMenuActive (&mock_clients[0]), "menu closes after calling choice vote");
+	CHECK (strstr (cap_client_print, "2x Point Blank Damage: All") != NULL, "vote called for 2x Point Blank = All");
+
+	/* 5. Active vote screen on Player1 + casting via weapon key 1 ("use pipe") passes vote */
+	Mock_ResetCaptures ();
+	CHECK (SendCmd (&mock_clients[1], "vote") == true, "Player1 opens vote menu while vote active");
+	AssertCenterprintGeometry (cap_centerprint[0], "Active Vote screen");
+	CHECK (strstr (cap_centerprint[0], "=== ACTIVE VOTE ===") != NULL, "Active vote header shown");
+	CHECK (strstr (cap_centerprint[0], "1. Vote YES") != NULL, "1. Vote YES offered");
+	Mock_ResetCaptures ();
+	CHECK (SendCmd (&mock_clients[1], "use pipe") == true, "Player1 presses weapon 1 to vote YES");
+	CHECK (!SV_Vote_TextMenuActive (&mock_clients[1]), "Player1 menu closes after voting");
+	CHECK (strstr (cap_broadcast, "Vote PASSED") != NULL, "Vote passed on 2/2 YES");
+	CHECK (Cvar_IntValue ("crash_pointblank_2x") == 2, "crash_pointblank_2x updated to 2");
+
+	/* 6. Toggle option directly calls voteset with opposite value (1 player -> immediate pass) */
+	SetupWorld ("crash", 1, 4, 1, true);
+	Cvar_Get ("crash_sniper_hs", "0", 0);
+	SendCmd (&mock_clients[0], "vote");
+	SendCmd (&mock_clients[0], "2"); /* typed digit 2 -> Server Options */
+	SendCmd (&mock_clients[0], "7"); /* typed digit 7 -> Page 2 */
+	Mock_ResetCaptures ();
+	SendCmd (&mock_clients[0], "use crowbar"); /* crowbar alias -> slot 1 = Sniper 1-Shot HS */
+	CHECK (Cvar_IntValue ("crash_sniper_hs") == 1, "Toggle option flipped crash_sniper_hs 0 -> 1");
+
+	/* 7. Bot Options submenu (pages 1 & 2, Bot Skill submenu) forwards commands to game DLL */
+	SetupWorld ("main", 1, 0, 1, true);
+	SendCmd (&mock_clients[0], "vote");
+	Mock_ResetCaptures ();
+	SendCmd (&mock_clients[0], "use shotgun"); /* 3 = Bot Options */
+	AssertCenterprintGeometry (cap_centerprint[0], "Bot Options p1");
+	CHECK (strstr (cap_centerprint[0], "=== BOT OPTIONS (1/2) ===") != NULL, "Bot Options page 1/2");
+	Mock_ResetCaptures ();
+	SendCmd (&mock_clients[0], "use tommygun"); /* 4 = Bot Skill */
+	AssertCenterprintGeometry (cap_centerprint[0], "Bot Skill");
+	CHECK (strstr (cap_centerprint[0], "3. Normal (1.00) [now]") != NULL, "Normal tier marked [now]");
+	Mock_ResetCaptures ();
+	SendCmd (&mock_clients[0], "use automatic"); /* Crash alias for 4 = Hard */
+	CHECK (!SV_Vote_TextMenuActive (&mock_clients[0]), "Menu closes after Bot Skill pick");
+	CHECK (cap_game_cmd_count == 1 && strcmp (cap_game_cmds[0], "vote botskill hard") == 0,
+		"Forwarded 'vote botskill hard' to game DLL");
+
+	/* Bot Options page 2: More Bots (+2) */
+	SendCmd (&mock_clients[0], "vote");
+	SendCmd (&mock_clients[0], "3");
+	SendCmd (&mock_clients[0], "use bazooka"); /* 7 = Next Page */
+	Mock_ResetCaptures ();
+	SendCmd (&mock_clients[0], "slot1"); /* 1 = More Bots (+2) */
+	CHECK (cap_game_cmd_count == 1 && strcmp (cap_game_cmds[0], "vote morebots") == 0,
+		"Forwarded 'vote morebots' to game DLL");
+
+	/* 8. Kick Player pagination (7 human players + 2 bots -> 6 kickable humans, 2 pages!) */
+	SetupWorld ("main", 1, 0, 7, false);
+	mock_clients[7].state = cs_spawned;
+	strcpy (mock_clients[7].name, "+BotOne");
+	mock_clients[8].state = cs_spawned;
+	strcpy (mock_clients[8].name, "+BotTwo");
+	SendCmd (&mock_clients[0], "vote");
+	Mock_ResetCaptures ();
+	SendCmd (&mock_clients[0], "use shotgun"); /* 3 = Kick Player (no bots active so 1=Map,2=Opts,3=Kick) */
+	AssertCenterprintGeometry (cap_centerprint[0], "Kick Player p1");
+	CHECK (strstr (cap_centerprint[0], "=== KICK PLAYER (1/2) ===") != NULL, "Kick Player has 2 pages for 6 targets");
+	CHECK (strstr (cap_centerprint[0], "+BotOne") == NULL, "Bots excluded from Kick Player list");
+	Mock_ResetCaptures ();
+	SendCmd (&mock_clients[0], "7"); /* Page 2 */
+	AssertCenterprintGeometry (cap_centerprint[0], "Kick Player p2");
+	CHECK (strstr (cap_centerprint[0], "1. #6 Player6") != NULL, "Player6 is on page 2 slot 1");
+	Mock_ResetCaptures ();
+	SendCmd (&mock_clients[0], "vote_menu_pick 1");
+	CHECK (strstr (cap_client_print, "Kick player: Player6") != NULL, "Kick vote called for Player6");
+
+	/* 9. Switch Server (`sv_vote_servers`) pagination & `voteserver <#>` index command */
+	SetupWorld ("main", 1, 0, 2, false);
+	Cvar_Set ("sv_vote_servers",
+		"10.0.0.1:31510|Boiler DM;10.0.0.2:31511|Boiler Bagman;10.0.0.3:31512|Boiler Crash;"
+		"10.0.0.4:31513|Boiler TDM;10.0.0.5:31514|Boiler FFA;10.0.0.6:31515|Boiler Test");
+	SendCmd (&mock_clients[0], "vote");
+	CHECK (strstr (cap_centerprint[0], "5. Switch Server") != NULL, "Switch Server appears when sv_vote_servers set");
+	Mock_ResetCaptures ();
+	SendCmd (&mock_clients[0], "use heavy machinegun"); /* 5 = Switch Server */
+	AssertCenterprintGeometry (cap_centerprint[0], "Switch Server p1");
+	CHECK (strstr (cap_centerprint[0], "=== SWITCH SERVER (1/2) ===") != NULL, "Switch Server paginated 1/2");
+	SendCmd (&mock_clients[0], "7"); /* Page 2 */
+	Mock_ResetCaptures ();
+	SendCmd (&mock_clients[0], "1"); /* 10.0.0.6:31515 Boiler Test */
+	CHECK (strstr (cap_client_print, "Move server: Boiler Test (10.0.0.6:31515)") != NULL,
+		"Switch Server page 2 selection called server-move vote");
+
+	/* 10. Crash key 8 ("use mk98") closes Root, Crash key 9/0 ("use defuse; wait; use bomb") swallows pair */
+	SetupWorld ("crash", 1, 4, 2, false);
+	SendCmd (&mock_clients[0], "vote");
+	CHECK (SendCmd (&mock_clients[0], "use mk98") == true, "Crash weapon 8 (use mk98) closes Root menu");
+	CHECK (!SV_Vote_TextMenuActive (&mock_clients[0]), "menu closed by use mk98");
+	SendCmd (&mock_clients[0], "vote");
+	CHECK (SendCmd (&mock_clients[0], "use defuse") == true, "Crash use defuse closes menu");
+	CHECK (!SV_Vote_TextMenuActive (&mock_clients[0]), "menu closed by use defuse");
+	svs.realtime += 50;
+	CHECK (SendCmd (&mock_clients[0], "use bomb") == true, "paired Crash use bomb within 250ms swallowed");
+	svs.realtime += 300;
+	CHECK (SendCmd (&mock_clients[0], "use bomb") == false, "subsequent use bomb after 250ms passes through");
+
+	/* 11. Refresh timer (centerprint only, no console spam) & 30s inactivity timeout + putaway/drop/reset */
+	SetupWorld ("main", 1, 0, 2, false);
+	SendCmd (&mock_clients[0], "vote");
+	Mock_ResetCaptures ();
+	svs.realtime += 1800;
+	SV_Vote_Frame ();
+	CHECK (cap_centerprint_count == 1, "1.8s refresh re-sends svc_centerprint");
+	CHECK (cap_client_print_chunks == 0, "1.8s refresh does NOT spam console");
+	Mock_ResetCaptures ();
+	svs.realtime += 30000;
+	SV_Vote_Frame ();
+	CHECK (!SV_Vote_TextMenuActive (&mock_clients[0]), "30s inactivity closes menu");
+	CHECK (cap_centerprint_count == 1 && cap_centerprint[0][0] == 0, "timeout clears centerprint with empty string");
+	CHECK (strstr (cap_client_print, "timed out") != NULL, "timeout prints notice to console");
+
+	/* putaway, disconnect, and map reset */
+	SendCmd (&mock_clients[0], "vote");
+	CHECK (SendCmd (&mock_clients[0], "putaway") == true && !SV_Vote_TextMenuActive (&mock_clients[0]),
+		"putaway closes menu and is swallowed");
+	SendCmd (&mock_clients[0], "vote");
+	SV_Vote_ClientDrop (&mock_clients[0]);
+	CHECK (!SV_Vote_TextMenuActive (&mock_clients[0]), "ClientDrop clears menu");
+	mock_clients[0].state = cs_spawned;
+	SendCmd (&mock_clients[0], "vote");
+	SV_Vote_Reset ();
+	CHECK (!SV_Vote_TextMenuActive (&mock_clients[0]), "SV_Vote_Reset clears menu");
+
+	/* 12. Existing multi-arg `vote ...` commands never broken (bot votes pass through to game DLL) */
+	SetupWorld ("main", 1, 0, 2, true);
+	CHECK (SendCmd (&mock_clients[0], "vote bots") == false, "vote bots passes through to game DLL");
+	CHECK (SendCmd (&mock_clients[0], "vote nobots") == false, "vote nobots passes through to game DLL");
+	CHECK (SendCmd (&mock_clients[0], "vote levelbots") == false, "vote levelbots passes through to game DLL");
+	CHECK (SendCmd (&mock_clients[0], "vote set sv_gravity 400") == true, "vote set handled by kpded2");
+	CHECK (strstr (cap_client_print, "Set sv_gravity = 400") != NULL, "vote set started cvar vote");
+
+	/* 13. `votecommands` & `votecmds` on KPX and non-KPX (with and without JoyBots) + bare `voteset` */
+	SetupWorld ("crash", 1, 4, 2, true);
+	mock_clients[0].has_vote_proto = true;
+	Mock_ResetCaptures ();
+	CHECK (SendCmd (&mock_clients[0], "votecommands") == true, "votecommands handled on KPX");
+	CHECK (cap_client_print_max_chunk < 1000, "all votecommands print chunks safely under MAX_USABLEMSG");
+	CHECK (strstr (cap_client_print, "votemap <mapname>") != NULL, "votecommands lists votemap");
+	CHECK (strstr (cap_client_print, "votekick <player|#slot>") != NULL, "votecommands lists votekick");
+	CHECK (strstr (cap_client_print, "voterestart") != NULL, "votecommands lists voterestart");
+	CHECK (strstr (cap_client_print, "voteserver") != NULL && strstr (cap_client_print, "votemove") != NULL,
+		"votecommands lists voteserver/votemove");
+	CHECK (strstr (cap_client_print, "voteset <cvar> <value>") != NULL, "votecommands lists voteset");
+	CHECK (strstr (cap_client_print, "yes / no / abstain") != NULL, "votecommands lists yes/no/abstain");
+	CHECK (strstr (cap_client_print, "vote botskill") != NULL, "votecommands lists JoyBots commands when enabled");
+	CHECK (strstr (cap_client_print, "crash_pointblank_2x") != NULL, "votecommands lists Crash options dynamically");
+	CHECK (strstr (cap_client_print, "votecommands / votecmds") != NULL, "votecommands lists itself");
+
+	/* Without JoyBots in DM mode via `votecmds` alias on non-KPX client */
+	SetupWorld ("main", 1, 0, 2, false);
+	Mock_ResetCaptures ();
+	CHECK (SendCmd (&mock_clients[0], "votecmds") == true, "votecmds alias handled on non-KPX");
+	CHECK (strstr (cap_client_print, "vote botskill") == NULL, "votecmds omits JoyBots section when JoyBots absent");
+	CHECK (strstr (cap_client_print, "dm_realmode") != NULL, "votecmds lists DM options");
+	CHECK (strstr (cap_client_print, "crash_pointblank_2x") == NULL, "votecmds omits Crash-only options in DM");
+
+	/* Bare `voteset` prints usage + mode-applicable options with live values */
+	Mock_ResetCaptures ();
+	CHECK (SendCmd (&mock_clients[0], "voteset") == true, "bare voteset handled");
+	CHECK (strstr (cap_client_print, "Available Deathmatch options") != NULL, "bare voteset lists DM options");
+	CHECK (strstr (cap_client_print, "sv_gravity") != NULL, "bare voteset includes sv_gravity");
+
+	/* 14. Bagman mode options + numeric preset picker (Cash Limit) + voteserver <#> + vote-ended cleanup */
+	SetupWorld ("mmod", 1, 1, 2, true);
+	Cvar_Set ("sv_vote_servers", "10.0.0.1:31510|Boiler DM;10.0.0.2:31511|Boiler Bagman");
+	Mock_ResetCaptures ();
+	SendCmd (&mock_clients[0], "vote");
+	if (dump)
+		printf ("--- SAMPLE ROOT MENU (Bagman + Bots + Servers) ---\n%s\n", cap_centerprint[0]);
+	AssertCenterprintGeometry (cap_centerprint[0], "Bagman root with bots+servers");
+	Mock_ResetCaptures ();
+	SendCmd (&mock_clients[0], "2"); /* Server Options */
+	if (dump)
+		printf ("--- SAMPLE SERVER OPTIONS (Bagman p1) ---\n%s\n", cap_centerprint[0]);
+	AssertCenterprintGeometry (cap_centerprint[0], "Bagman Server Options p1");
+	CHECK (strstr (cap_centerprint[0], "2. Cash Limit [Unlim]") != NULL, "Bagman Cash Limit preset row");
+	Mock_ResetCaptures ();
+	SendCmd (&mock_clients[0], "2"); /* Open Cash Limit numeric preset picker */
+	if (dump)
+		printf ("--- SAMPLE NUMERIC PRESETS (Cash Limit) ---\n%s\n", cap_centerprint[0]);
+	AssertCenterprintGeometry (cap_centerprint[0], "Cash Limit presets");
+	CHECK (strstr (cap_centerprint[0], "3. $4000") != NULL, "Cash Limit preset $4000");
+	CHECK (strstr (cap_centerprint[0], "Custom: voteset cashlimit <n>") != NULL, "Custom console hint shown");
+	Mock_ResetCaptures ();
+	SendCmd (&mock_clients[0], "3"); /* Calls cashlimit=4000 vote */
+	CHECK (strstr (cap_client_print, "Set cashlimit = 4000") != NULL, "Numeric preset called cashlimit=4000 vote");
+
+	/* Player1 opens TVM_ACTIVE_VOTE; Player1 votes NO -> fails -> menu closes cleanly */
+	SendCmd (&mock_clients[1], "vote");
+	CHECK (SV_Vote_TextMenuActive (&mock_clients[1]), "Player1 opened active vote menu");
+	Mock_ResetCaptures ();
+	SendCmd (&mock_clients[1], "no");
+	CHECK (!SV_Vote_TextMenuActive (&mock_clients[1]), "Active vote menu closed on vote end");
+	CHECK (strstr (cap_broadcast, "Vote FAILED") != NULL, "Vote failed on 1 Yes / 1 No");
+
+	/* voteserver <#> console index shortcut */
+	Mock_ResetCaptures ();
+	CHECK (SendCmd (&mock_clients[0], "voteserver 2") == true, "voteserver 2 handled");
+	CHECK (strstr (cap_client_print, "Move server: Boiler Bagman (10.0.0.2:31511)") != NULL,
+		"voteserver 2 resolved configured server #2");
+
+	if (dump)
+	{
+		Mock_ResetCaptures ();
+		SendCmd (&mock_clients[0], "votecommands");
+		printf ("--- SAMPLE votecommands (Bagman + Bots) ---\n%s\n", cap_client_print);
+	}
+
+	printf ("sv_vote_test: %d passed, %d failed\n", g_pass, g_fail);
+	return (g_fail == 0) ? 0 : 1;
+}

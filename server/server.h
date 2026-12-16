@@ -750,6 +750,7 @@ void SV_Vote_ClientBegin (client_t *cl);
 void SV_Vote_ClientDrop (client_t *cl);
 qboolean SV_Vote_HandlePatchCmd (client_t *cl);
 qboolean SV_Vote_HandleClientCmd (client_t *cl);
+qboolean SV_Vote_TextMenuActive (const client_t *cl);
 #endif
 void EXPORT SV_StartSound (vec3_t origin, edict_t *entity, int channel,
 					int soundindex, float volume,

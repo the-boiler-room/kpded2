@@ -583,12 +583,16 @@ static void PM_AddCurrents (vec3_t	wishvel)
 	{
 		if (PM_EasyLaddersEnabled ())
 		{
-			float		away = wishvel[0] * pml.ladder_normal[0] + wishvel[1] * pml.ladder_normal[1];
-			float		tx = wishvel[0] - away * pml.ladder_normal[0];
-			float		ty = wishvel[1] - away * pml.ladder_normal[1];
-			float		side = (float)sqrt (tx * tx + ty * ty);
+			float		nx = pml.ladder_normal[0];
+			float		ny = pml.ladder_normal[1];
+			float		tx_u = -ny;
+			float		ty_u = nx;
+			float		away = wishvel[0] * nx + wishvel[1] * ny;
+			float		wish_horiz = (float)sqrt (wishvel[0] * wishvel[0] + wishvel[1] * wishvel[1]);
 
-			pml.ladder_detach = (away > 10.0f) ? true : false;
+			/* Require a deliberate push away from the ladder (e.g. S backpedal or turning away + W)
+			 * so small aim wobbles (away 10..60 u/s) never cause hair-trigger drops. */
+			pml.ladder_detach = (away > 80.0f && away > 0.35f * wish_horiz) ? true : false;
 			if (pml.ladder_detach)
 			{
 				if (pm->cmd.upmove > 0)
@@ -600,11 +604,14 @@ static void PM_AddCurrents (vec3_t	wishvel)
 			}
 			else
 			{
-				float	into_limit = -25.0f;
-				float	side_limit;
-				float	clamped_away;
+				const float	into_limit = -25.0f;
+				const float	fwd_tan_limit = 28.0f;
+				const float	strafe_tan_limit = 64.0f;
+				float		fwd_tan = (pml.forward[0] * tx_u + pml.forward[1] * ty_u) * pm->cmd.forwardmove;
+				float		side_tan = (pml.right[0] * tx_u + pml.right[1] * ty_u) * pm->cmd.sidemove;
+				float		tan_out, tan_max, clamped_away;
 
-				if ((pm->viewangles[PITCH] <= -15) && (pm->cmd.forwardmove > 0))
+				if ((pm->viewangles[PITCH] <= -5) && (pm->cmd.forwardmove > 0))
 					wishvel[2] = 200;
 				else if ((pm->viewangles[PITCH] >= 15) && (pm->cmd.forwardmove > 0))
 					wishvel[2] = -200;
@@ -615,16 +622,35 @@ static void PM_AddCurrents (vec3_t	wishvel)
 				else
 					wishvel[2] = 0;
 
-				side_limit = (wishvel[2] != 0) ? 140.0f : pm_maxspeed;
-				clamped_away = (away < into_limit) ? into_limit : away;
-				if (side > side_limit && side > 0.001f)
-				{
-					float scale = side_limit / side;
-					tx *= scale;
-					ty *= scale;
-				}
-				wishvel[0] = clamped_away * pml.ladder_normal[0] + tx;
-				wishvel[1] = clamped_away * pml.ladder_normal[1] + ty;
+				/* Separate unintentional tangential slide from angled W (tight ~28 u/s rung grip)
+				 * from deliberate A/D strafing (controlled ~64 u/s sideways speed). */
+				if (fwd_tan > fwd_tan_limit)
+					fwd_tan = fwd_tan_limit;
+				else if (fwd_tan < -fwd_tan_limit)
+					fwd_tan = -fwd_tan_limit;
+
+				if (side_tan > strafe_tan_limit)
+					side_tan = strafe_tan_limit;
+				else if (side_tan < -strafe_tan_limit)
+					side_tan = -strafe_tan_limit;
+
+				tan_out = fwd_tan + side_tan;
+				tan_max = (pm->cmd.sidemove != 0) ? strafe_tan_limit : fwd_tan_limit;
+				if (tan_out > tan_max)
+					tan_out = tan_max;
+				else if (tan_out < -tan_max)
+					tan_out = -tan_max;
+
+				/* Clamp normal component to [-25, 0] while latched: gentle push into rungs for
+				 * clean climb/ledge top-out, and zero outward drift from small aim wobbles. */
+				clamped_away = away;
+				if (clamped_away < into_limit)
+					clamped_away = into_limit;
+				else if (clamped_away > 0.0f)
+					clamped_away = 0.0f;
+
+				wishvel[0] = clamped_away * nx + tan_out * tx_u;
+				wishvel[1] = clamped_away * ny + tan_out * ty_u;
 			}
 		}
 		else
@@ -867,7 +893,15 @@ static void PM_AirMove (void)
 
 	if ( pml.ladder )
 	{
-		PM_Accelerate (wishdir, wishspeed, pm_accelerate);
+		float	ladder_accel = pm_accelerate;
+		if (PM_EasyLaddersEnabled () && !pml.ladder_detach && pm->cmd.sidemove != 0
+			&& wishspeed > 0.0f && wishspeed < pm_stopspeed)
+		{
+			/* Compensate for pm_stopspeed friction floor (600 u/s^2) so deliberate stationary
+			 * A/D ladder strafing reaches its controlled ~64 u/s cap crisply instead of sluggishly. */
+			ladder_accel = pm_accelerate * (pm_stopspeed / wishspeed);
+		}
+		PM_Accelerate (wishdir, wishspeed, ladder_accel);
 		if (FLOAT_EQ_ZERO(wishvel[2]))
 		{
 			if (pml.ladder_detach && PM_EasyLaddersEnabled ())
@@ -1185,6 +1219,48 @@ static void PM_CheckSpecialMovement (void)
 
 	VectorMA (pml.origin, 1, flatforward, spot);
 	trace = pm->trace (pml.origin, pm->mins, pm->maxs, spot);
+	if (!((trace.fraction < 1) && (trace.contents & CONTENTS_LADDER))
+		&& PM_EasyLaddersEnabled () && !pm->groundentity && fabs (pml.velocity[2]) <= 200.0)
+	{
+		/* Airborne side-glance / angled-approach retention: probe 1.5u at +/-45 deg from flatforward
+		 * so glancing sideways mid-climb never drops you, while never grabbing ladders behind your back. */
+		static const float	diag_s = 0.70710678f;
+		vec3_t				flatright, probe_dir;
+		int					k;
+
+		flatright[0] = flatforward[1];
+		flatright[1] = -flatforward[0];
+		flatright[2] = 0;
+
+		for (k = 0; k < 2; k++)
+		{
+			float	sgn = (k == 0) ? 1.0f : -1.0f;
+			trace_t	dtrace;
+
+			probe_dir[0] = (flatforward[0] + sgn * flatright[0]) * diag_s;
+			probe_dir[1] = (flatforward[1] + sgn * flatright[1]) * diag_s;
+			probe_dir[2] = 0;
+			VectorMA (pml.origin, 1.5f, probe_dir, spot);
+			dtrace = pm->trace (pml.origin, pm->mins, pm->maxs, spot);
+			if ((dtrace.fraction < 1) && (dtrace.contents & CONTENTS_LADDER))
+			{
+				float	hnx = dtrace.plane.normal[0];
+				float	hny = dtrace.plane.normal[1];
+				float	hlen = (float)sqrt (hnx * hnx + hny * hny);
+				if (hlen >= 0.001f)
+				{
+					hnx /= hlen;
+					hny /= hlen;
+					/* Front-hemisphere check: ladder face must not be behind the player's back */
+					if (flatforward[0] * hnx + flatforward[1] * hny <= 0.05f)
+					{
+						trace = dtrace;
+						break;
+					}
+				}
+			}
+		}
+	}
 	if ((trace.fraction < 1) && (trace.contents & CONTENTS_LADDER))
 	{
 		pml.ladder = true;
@@ -1199,16 +1275,25 @@ static void PM_CheckSpecialMovement (void)
 		}
 		if (PM_EasyLaddersEnabled () && pm->groundentity)
 		{
-			float		raw_x = pml.forward[0] * pm->cmd.forwardmove + pml.right[0] * pm->cmd.sidemove;
-			float		raw_y = pml.forward[1] * pm->cmd.forwardmove + pml.right[1] * pm->cmd.sidemove;
+			float		raw_x = flatforward[0] * pm->cmd.forwardmove + pml.right[0] * pm->cmd.sidemove;
+			float		raw_y = flatforward[1] * pm->cmd.forwardmove + pml.right[1] * pm->cmd.sidemove;
 			float		away = raw_x * pml.ladder_normal[0] + raw_y * pml.ladder_normal[1];
 			float		tx = raw_x - away * pml.ladder_normal[0];
 			float		ty = raw_y - away * pml.ladder_normal[1];
 			float		side = (float)sqrt (tx * tx + ty * ty);
-			qboolean	want_up = ((pm->viewangles[PITCH] <= -15) && (pm->cmd.forwardmove > 0)) || (pm->cmd.upmove > 0);
+			qboolean	want_up = ((pm->viewangles[PITCH] <= -5) && (pm->cmd.forwardmove > 0)) || (pm->cmd.upmove > 0);
 			qboolean	want_down = ((pm->viewangles[PITCH] >= 15) && (pm->cmd.forwardmove > 0)) || (pm->cmd.upmove < 0);
+			qboolean	push_into = (-away > 40.0f && -away >= side * 0.7f) ? true : false;
+			qboolean	walking_away = (away > 20.0f) ? true : false;
+			qboolean	passing_sideways = (side > 25.0f && -away < side * 0.85f) ? true : false;
 
-			if (!want_up && (away > 10.0f || (side > 25.0f && -away < side) || !want_down))
+			/* On the ground, latch cleanly when actively pressing into the ladder face to climb,
+			 * while refusing to glue when walking away, brushing past sideways, or walking level. */
+			if (walking_away)
+				pml.ladder = false;
+			else if (push_into && (want_up || want_down))
+				pml.ladder = true;
+			else if (passing_sideways || (!want_up && !want_down))
 				pml.ladder = false;
 		}
 	}
