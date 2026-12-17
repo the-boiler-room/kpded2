@@ -1425,7 +1425,7 @@ static const sv_vote_setting_t s_sv_vote_settings[] = {
 	{ "sv_respawn_ammo",       "Ammo Respawn",      SV_VSET_CHOICES, "-1",  "",  0, 4, { "Stock", "15s", "30s", "45s", NULL },                        { "-1", "15", "30", "45", NULL },      SV_VMODE_NONCRASH },
 	{ "sv_respawn_powerups",   "Powerup Respawn",   SV_VSET_CHOICES, "-1",  "",  0, 4, { "Stock", "15s", "30s", "45s", NULL },                        { "-1", "15", "30", "45", NULL },      SV_VMODE_NONCRASH },
 	{ "sv_killer_armor",       "Show Killer Armor", SV_VSET_TOGGLE,  "1",   "",  1, 0, { NULL }, { NULL }, SV_VMODE_ALL },
-	{ "sv_killer_health",      "Show Killer HP",    SV_VSET_TOGGLE,  "0",   "",  1, 0, { NULL }, { NULL }, SV_VMODE_ALL },
+	{ "sv_killer_health",      "Show Killer HP",    SV_VSET_TOGGLE,  "1",   "",  1, 0, { NULL }, { NULL }, SV_VMODE_ALL },
 	{ "sv_fall_impact",        "Velocity Fall Dmg", SV_VSET_TOGGLE,  "1",   "",  1, 0, { NULL }, { NULL }, SV_VMODE_NONCRASH },
 	{ "sv_magmod_drop_invuln", "Mag Drops Shield",  SV_VSET_TOGGLE,  "1",   "",  1, 0, { NULL }, { NULL }, SV_VMODE_NONCRASH },
 	{ "sv_persist_pistol_mods","Keep Pistol Mods",  SV_VSET_TOGGLE,  "1",   "",  1, 0, { NULL }, { NULL }, SV_VMODE_NONCRASH },
