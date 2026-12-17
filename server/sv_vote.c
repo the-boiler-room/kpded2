@@ -323,6 +323,29 @@ static char				sv_vote_plays_gamedir[MAX_OSPATH];
 static qboolean			sv_vote_plays_loaded = false;
 static qboolean			sv_vote_map_counted = false;
 
+/* Empty-server option reset: snapshot server.cfg / startup defaults for all voteable cvars
+ * and automatically restore them once all human players have disconnected (bots ignored). */
+#define SV_VOTE_MAX_OPT_DEFAULTS	256
+typedef struct
+{
+	char	name[64];
+	char	value[64];
+} sv_vote_opt_default_t;
+
+static sv_vote_opt_default_t	sv_vote_opt_defaults[SV_VOTE_MAX_OPT_DEFAULTS];
+static int						sv_vote_opt_default_count = 0;
+static qboolean					sv_vote_opt_defaults_captured = false;
+static char						sv_vote_opt_defaults_gamedir[MAX_OSPATH];
+static client_t					*sv_vote_opt_defaults_clients = NULL;
+static qboolean					sv_vote_had_humans = false;
+
+static qboolean SV_Vote_IsBotClient (const client_t *cl);
+static int SV_Vote_CountHumans (const client_t *exclude_cl);
+static void SV_Vote_ClearOptionDefaults (void);
+static void SV_Vote_EnsureDefaultsCaptured (void);
+static void SV_Vote_RecordPreVoteDefault (const char *name);
+static void SV_Vote_CheckEmptyReset (const client_t *exclude_cl);
+
 static void SV_Vote_LoadMapPlays (void)
 {
 	const char	*gdir = FS_Gamedir ();
@@ -1229,6 +1252,12 @@ static void SV_Vote_ExecuteAction (void)
 			qboolean allow_latch = (Q_stricmp (sv_vote.arg, "dm_realmode") == 0) ? true : false;
 			if (cv && ((cv->flags & CVAR_NOSET) || ((cv->flags & CVAR_LATCH) && !allow_latch)))
 				break;
+			SV_Vote_EnsureDefaultsCaptured ();
+			SV_Vote_RecordPreVoteDefault (sv_vote.arg);
+			if (Q_stricmp (sv_vote.arg, "sv_reload_cancel") == 0)
+				SV_Vote_RecordPreVoteDefault ("g_weapon_cancel");
+			else if (Q_stricmp (sv_vote.arg, "g_weapon_cancel") == 0)
+				SV_Vote_RecordPreVoteDefault ("sv_reload_cancel");
 			Cvar_Set (sv_vote.arg, sv_vote.arg2);
 			if (Q_stricmp (sv_vote.arg, "sv_reload_cancel") == 0)
 				Cvar_Set ("g_weapon_cancel", sv_vote.arg2);
@@ -1633,6 +1662,8 @@ static void SV_Vote_Call (client_t *caller, int kind, const char *arg, const cha
 	sv_vote.start_ms = svs.realtime;
 	sv_vote.duration_ms = dur_sec * 1000;
 	sv_vote.choices[caller_slot] = KP_VOTE_YES;
+	if (!SV_Vote_IsBotClient (caller))
+		sv_vote_had_humans = true;
 
 	SV_Vote_BroadcastCall (caller);
 	SV_Vote_Evaluate ();
@@ -3395,6 +3426,197 @@ qboolean SV_Vote_TextMenuActive (const client_t *cl)
 	return sv_vote_tmenus[slot].open ? true : false;
 }
 
+static qboolean SV_Vote_IsBotClient (const client_t *cl)
+{
+	if (!cl)
+		return false;
+	if (cl->name[0] && (((unsigned char)cl->name[0] & 0x7f) == '+'))
+		return true;
+	return false;
+}
+
+static int SV_Vote_CountHumans (const client_t *exclude_cl)
+{
+	int i, max_ci, humans = 0;
+
+	if (!svs.clients || !maxclients)
+		return 0;
+	max_ci = maxclients->intvalue;
+	if (max_ci > KP_VOTE_MAX_VOTERS)
+		max_ci = KP_VOTE_MAX_VOTERS;
+
+	for (i = 0; i < max_ci; i++)
+	{
+		const client_t *cl = &svs.clients[i];
+		if (cl == exclude_cl)
+			continue;
+		if (cl->state != cs_connected && cl->state != cs_spawned)
+			continue;
+		if (SV_Vote_IsBotClient (cl))
+			continue;
+		humans++;
+	}
+	return humans;
+}
+
+static qboolean SV_Vote_IsTrackableOptionCvar (const cvar_t *cv)
+{
+	if (!cv || !cv->name || !cv->name[0])
+		return false;
+	if (!KP_Vote_IsSafeServerCvar (cv->name, "1"))
+		return false;
+	if (cv->flags & CVAR_NOSET)
+		return false;
+	if ((cv->flags & CVAR_LATCH) && Q_stricmp (cv->name, "dm_realmode") != 0)
+		return false;
+	return true;
+}
+
+static const char *SV_Vote_LookupSettingFallback (const char *name)
+{
+	int i;
+	if (!name || !name[0])
+		return "0";
+	if (Q_stricmp (name, "g_weapon_cancel") == 0)
+		return "1";
+	for (i = 0; i < NUM_SV_VOTE_SETTINGS; i++)
+	{
+		if (Q_stricmp (s_sv_vote_settings[i].cvar, name) == 0 && s_sv_vote_settings[i].fallback)
+			return s_sv_vote_settings[i].fallback;
+	}
+	return "0";
+}
+
+static void SV_Vote_StoreOptionDefault (const char *name, const char *val)
+{
+	int i;
+
+	if (!name || !name[0] || sv_vote_opt_default_count >= SV_VOTE_MAX_OPT_DEFAULTS)
+		return;
+	for (i = 0; i < sv_vote_opt_default_count; i++)
+	{
+		if (Q_stricmp (sv_vote_opt_defaults[i].name, name) == 0)
+			return;
+	}
+	VoteStrCpy (sv_vote_opt_defaults[sv_vote_opt_default_count].name, name,
+		sizeof(sv_vote_opt_defaults[0].name));
+	VoteStrCpy (sv_vote_opt_defaults[sv_vote_opt_default_count].value, val ? val : "",
+		sizeof(sv_vote_opt_defaults[0].value));
+	sv_vote_opt_default_count++;
+}
+
+static void SV_Vote_ClearOptionDefaults (void)
+{
+	sv_vote_opt_default_count = 0;
+	sv_vote_opt_defaults_captured = false;
+	sv_vote_opt_defaults_gamedir[0] = 0;
+	sv_vote_opt_defaults_clients = NULL;
+	sv_vote_had_humans = false;
+}
+
+static void SV_Vote_EnsureDefaultsCaptured (void)
+{
+	const char *gdir;
+	cvar_t *cv;
+
+	if (sv.state != ss_game)
+		return;
+
+	gdir = FS_Gamedir ();
+	if (!gdir)
+		gdir = "";
+
+	if (sv_vote_opt_defaults_captured)
+	{
+		if (strcmp (sv_vote_opt_defaults_gamedir, gdir) == 0
+			&& sv_vote_opt_defaults_clients == svs.clients)
+			return;
+		SV_Vote_ClearOptionDefaults ();
+	}
+
+	sv_vote_opt_defaults_captured = true;
+	VoteStrCpy (sv_vote_opt_defaults_gamedir, gdir, sizeof(sv_vote_opt_defaults_gamedir));
+	sv_vote_opt_defaults_clients = svs.clients;
+
+	for (cv = cvar_vars; cv; cv = cv->next)
+	{
+		if (SV_Vote_IsTrackableOptionCvar (cv))
+			SV_Vote_StoreOptionDefault (cv->name, cv->string ? cv->string : "");
+	}
+}
+
+static void SV_Vote_RecordPreVoteDefault (const char *name)
+{
+	cvar_t *cv;
+
+	if (!name || !name[0])
+		return;
+	cv = Cvar_FindVar (name);
+	if (cv)
+	{
+		if (SV_Vote_IsTrackableOptionCvar (cv))
+			SV_Vote_StoreOptionDefault (cv->name, cv->string ? cv->string : "");
+	}
+	else if (KP_Vote_IsSafeServerCvar (name, "1"))
+	{
+		SV_Vote_StoreOptionDefault (name, SV_Vote_LookupSettingFallback (name));
+	}
+}
+
+static void SV_Vote_RestoreOptionDefaults (void)
+{
+	int i, restored = 0;
+
+	if (!sv_vote_opt_defaults_captured || sv_vote_opt_default_count <= 0)
+		return;
+
+	for (i = 0; i < sv_vote_opt_default_count; i++)
+	{
+		const sv_vote_opt_default_t *def = &sv_vote_opt_defaults[i];
+		cvar_t *cv = Cvar_FindVar (def->name);
+		const char *effective;
+
+		if (!cv || !SV_Vote_IsTrackableOptionCvar (cv))
+			continue;
+
+		effective = (cv->latched_string && cv->latched_string[0])
+			? cv->latched_string
+			: (cv->string ? cv->string : "");
+
+		if (strcmp (effective, def->value) != 0)
+		{
+			Cvar_Set (def->name, def->value);
+			restored++;
+		}
+	}
+
+	if (restored > 0)
+	{
+		Com_Printf ("Server empty (no humans): restored %d voteable option(s) to configured defaults.\n",
+			LOG_SERVER, restored);
+	}
+}
+
+static void SV_Vote_CheckEmptyReset (const client_t *exclude_cl)
+{
+	int humans;
+
+	if (sv.state != ss_game)
+		return;
+
+	SV_Vote_EnsureDefaultsCaptured ();
+	humans = SV_Vote_CountHumans (exclude_cl);
+	if (humans > 0)
+	{
+		sv_vote_had_humans = true;
+	}
+	else if (sv_vote_had_humans)
+	{
+		sv_vote_had_humans = false;
+		SV_Vote_RestoreOptionDefaults ();
+	}
+}
+
 void SV_Vote_Init (void)
 {
 	sv_allow_vote = Cvar_Get ("sv_allow_vote", "1", CVAR_ARCHIVE);
@@ -3402,6 +3624,7 @@ void SV_Vote_Init (void)
 	sv_vote_duration = Cvar_Get ("sv_vote_duration", "30", CVAR_ARCHIVE);
 	sv_vote_maplist = Cvar_Get ("sv_vote_maplist", "", CVAR_ARCHIVE);
 	sv_vote_servers = Cvar_Get ("sv_vote_servers", "", CVAR_ARCHIVE);
+	SV_Vote_ClearOptionDefaults ();
 	SV_Vote_Reset ();
 }
 
@@ -3422,6 +3645,9 @@ void SV_Vote_ClientBegin (client_t *cl)
 	cl->vote_map_cursor = -1;
 	cl->vote_map_req_hash = 0u;
 	SV_Vote_TextMenuClearSlot (cl);
+	SV_Vote_EnsureDefaultsCaptured ();
+	if (!SV_Vote_IsBotClient (cl))
+		sv_vote_had_humans = true;
 	if (!cl->has_vote_proto)
 		return;
 
@@ -3451,6 +3677,7 @@ void SV_Vote_ClientDrop (client_t *cl)
 
 	if (sv_vote.active)
 		SV_Vote_Evaluate ();
+	SV_Vote_CheckEmptyReset (cl);
 }
 
 void SV_Vote_Frame (void)
@@ -3459,6 +3686,8 @@ void SV_Vote_Frame (void)
 
 	if (!svs.clients || !maxclients)
 		return;
+
+	SV_Vote_CheckEmptyReset (NULL);
 
 	if ((sv_allow_vote && sv_allow_vote->modified)
 		|| (sv_allow_vote_server && sv_allow_vote_server->modified))
@@ -3480,7 +3709,7 @@ void SV_Vote_Frame (void)
 		for (i = 0; i < max_ci; i++)
 		{
 			const client_t *c = &svs.clients[i];
-			if (c->state == cs_spawned && !(c->name[0] == '+' && c->name[1] != 0))
+			if (c->state == cs_spawned && !SV_Vote_IsBotClient (c))
 			{
 				sv_vote_map_counted = true;
 				SV_Vote_RecordMapPlay (sv.name);

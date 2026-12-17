@@ -28,6 +28,7 @@
 server_static_t	svs;
 server_t		sv;
 cvar_t			*maxclients = NULL;
+cvar_t			*cvar_vars = NULL;
 game_export_t	*ge = NULL;
 client_t		*sv_client = NULL;
 edict_t			*sv_player = NULL;
@@ -41,6 +42,7 @@ static game_export_t	mock_ge;
 static cvar_t	mock_cvars[MAX_MOCK_CVARS];
 static char		mock_cvar_names[MAX_MOCK_CVARS][64];
 static char		mock_cvar_vals[MAX_MOCK_CVARS][256];
+static char		mock_cvar_latched[MAX_MOCK_CVARS][256];
 static int		mock_cvar_count = 0;
 
 static char		mock_gamedir[64] = "main";
@@ -60,6 +62,7 @@ static int		cap_client_print_chunks = 0;
 static int		cap_client_print_max_chunk = 0;
 
 static char		cap_broadcast[4096];
+static char		cap_com_printf[2048];
 static char		cap_cbuf[1024];
 static char		cap_game_cmds[16][128];
 static int		cap_game_cmd_count = 0;
@@ -81,6 +84,7 @@ static void Mock_ResetCaptures (void)
 	cap_client_print_chunks = 0;
 	cap_client_print_max_chunk = 0;
 	cap_broadcast[0] = 0;
+	cap_com_printf[0] = 0;
 	cap_cbuf[0] = 0;
 	cap_game_cmd_count = 0;
 	cap_dropped_slot = -1;
@@ -89,7 +93,9 @@ static void Mock_ResetCaptures (void)
 static void Mock_ClearCvars (void)
 {
 	mock_cvar_count = 0;
+	cvar_vars = NULL;
 	memset (mock_cvars, 0, sizeof(mock_cvars));
+	memset (mock_cvar_latched, 0, sizeof(mock_cvar_latched));
 }
 
 cvar_t *Cvar_FindVar (const char *var_name)
@@ -117,12 +123,16 @@ cvar_t * EXPORT Cvar_Get (const char *var_name, const char *value, int flags)
 	mock_cvar_names[mock_cvar_count][63] = 0;
 	strncpy (mock_cvar_vals[mock_cvar_count], value ? value : "", 255);
 	mock_cvar_vals[mock_cvar_count][255] = 0;
+	mock_cvar_latched[mock_cvar_count][0] = 0;
 	v->name = mock_cvar_names[mock_cvar_count];
 	v->string = mock_cvar_vals[mock_cvar_count];
+	v->latched_string = NULL;
 	v->flags = flags;
 	v->value = (float)atof (v->string);
 	v->intvalue = atoi (v->string);
 	v->modified = false;
+	v->next = cvar_vars;
+	cvar_vars = v;
 	mock_cvar_count++;
 	return v;
 }
@@ -130,8 +140,18 @@ cvar_t * EXPORT Cvar_Get (const char *var_name, const char *value, int flags)
 cvar_t * EXPORT Cvar_Set (const char *var_name, const char *value)
 {
 	cvar_t *v = Cvar_FindVar (var_name);
+	int idx;
 	if (!v)
 		return Cvar_Get (var_name, value, 0);
+	idx = (int)(v - mock_cvars);
+	if (v->flags & CVAR_LATCH)
+	{
+		strncpy (mock_cvar_latched[idx], value ? value : "", 255);
+		mock_cvar_latched[idx][255] = 0;
+		v->latched_string = mock_cvar_latched[idx];
+		v->modified = true;
+		return v;
+	}
 	strncpy (v->string, value ? value : "", 255);
 	v->string[255] = 0;
 	v->value = (float)atof (v->string);
@@ -273,8 +293,18 @@ void SV_DropClient (client_t *drop, qboolean notify)
 
 void EXPORT Com_Printf (const char *fmt, int logtype, ...)
 {
-	(void)fmt;
+	va_list ap;
+	char buf[1024];
+	size_t cur, add;
 	(void)logtype;
+	va_start (ap, logtype);
+	vsnprintf (buf, sizeof(buf) - 1, fmt, ap);
+	va_end (ap);
+	buf[sizeof(buf) - 1] = 0;
+	cur = strlen (cap_com_printf);
+	add = strlen (buf);
+	if (cur + add + 1 < sizeof(cap_com_printf))
+		memcpy (cap_com_printf + cur, buf, add + 1);
 }
 
 void EXPORT Cbuf_AddText (const char *text)
@@ -1120,6 +1150,147 @@ int main (int argc, char **argv)
 		_rmdir (tmp_gdir);
 		mock_use_catalog_meta = false;
 		mock_kpdm2_title_override = NULL;
+	}
+
+	/* 18. Empty-server option reset to server.cfg defaults (bots ignored, spectators keep session alive) */
+	{
+		cvar_t *cv_realmode;
+		int f;
+
+		/* 18a. Server boots with custom server.cfg defaults + 2 bots connected, 0 humans */
+		SetupWorld ("crash", 1, 4, 0, true);
+		Cvar_Get ("timelimit", "15", 0);
+		Cvar_Get ("map_timelimit", "25", 0);
+		Cvar_Get ("fraglimit", "30", 0);
+		Cvar_Get ("cashlimit", "3000", 0);
+		Cvar_Get ("sv_gravity", "750", 0);
+		Cvar_Get ("sv_reload_cancel", "1", 0);
+		Cvar_Get ("g_weapon_cancel", "1", 0);
+		Cvar_Get ("crash_sniper_hs", "0", 0);
+		Cvar_Get ("crash_pointblank_2x", "1", 0);
+		Cvar_Get ("bm_cash_transfer", "1", 0);
+		Cvar_Get ("sv_auto_balance", "1", 0);
+		cv_realmode = Cvar_Get ("dm_realmode", "0", CVAR_LATCH);
+		/* Two bots stay connected the entire time: plain '+' and JoyBots high-bit 0xAB prefix */
+		mock_clients[8].state = cs_spawned;
+		strcpy (mock_clients[8].name, "+BotOne");
+		mock_clients[9].state = cs_spawned;
+		mock_clients[9].name[0] = (char)0xAB;
+		strcpy (mock_clients[9].name + 1, "BotTwo");
+		SV_Vote_Frame (); /* captures server.cfg defaults with 0 humans */
+		CHECK (cap_com_printf[0] == 0, "empty boot with only bots does not spam reset log");
+
+		/* 18b. Human 0 joins and votes to change multiple options (including latched, paired, late-registered, & mod-changed) */
+		mock_clients[0].state = cs_spawned;
+		strcpy (mock_clients[0].name, "HumanZero");
+		mock_clients[0].edict = &mock_edicts[1];
+		mock_clients[0].edict->client = &mock_gclients[0];
+		SV_Vote_ClientBegin (&mock_clients[0]);
+		Cvar_Get ("crash_weap_order", "1", 0); /* late-registered after initial boot frame */
+
+		CHECK (SendCmd (&mock_clients[0], "voteset timelimit 30") == true, "human votes timelimit 30");
+		CHECK (SendCmd (&mock_clients[0], "voteset sv_gravity 400") == true, "human votes sv_gravity 400");
+		CHECK (SendCmd (&mock_clients[0], "voteset crash_sniper_hs 1") == true, "human votes crash_sniper_hs 1");
+		CHECK (SendCmd (&mock_clients[0], "voteset crash_pointblank_2x 2") == true, "human votes crash_pointblank_2x 2");
+		CHECK (SendCmd (&mock_clients[0], "voteset sv_reload_cancel 0") == true, "human votes sv_reload_cancel 0");
+		CHECK (SendCmd (&mock_clients[0], "voteset dm_realmode 1") == true, "human votes latched dm_realmode 1");
+		CHECK (SendCmd (&mock_clients[0], "voteset crash_weap_order 0") == true, "human votes late cvar crash_weap_order 0");
+		Cvar_Set ("jb_skill", "1.50"); /* simulates mod-handled bot vote */
+		CHECK (strcmp (Cvar_VariableString ("timelimit"), "30") == 0, "timelimit changed to 30");
+		CHECK (strcmp (Cvar_VariableString ("sv_gravity"), "400") == 0, "sv_gravity changed to 400");
+		CHECK (strcmp (Cvar_VariableString ("g_weapon_cancel"), "0") == 0, "paired g_weapon_cancel changed to 0");
+		CHECK (cv_realmode->latched_string && strcmp (cv_realmode->latched_string, "1") == 0, "dm_realmode latched to 1");
+
+		/* 18c. Human 1 joins as spectator; Human 0 disconnects -> spectator counts as human (NO premature reset!) */
+		mock_clients[1].state = cs_spawned;
+		strcpy (mock_clients[1].name, "SpecHuman");
+		strcpy (mock_clients[1].userinfo, "\\name\\SpecHuman\\spectator\\1");
+		mock_clients[1].edict = &mock_edicts[2];
+		mock_clients[1].edict->client = &mock_gclients[1];
+		SV_Vote_ClientBegin (&mock_clients[1]);
+
+		Mock_ResetCaptures ();
+		mock_clients[0].state = cs_zombie;
+		mock_clients[0].name[0] = 0;
+		SV_Vote_ClientDrop (&mock_clients[0]);
+		SV_Vote_Frame ();
+		CHECK (strcmp (Cvar_VariableString ("timelimit"), "30") == 0, "spectator still connected prevents premature reset");
+		CHECK (strcmp (Cvar_VariableString ("sv_gravity"), "400") == 0, "sv_gravity stays 400 while spectator connected");
+		CHECK (strcmp (Cvar_VariableString ("crash_sniper_hs"), "1") == 0, "crash_sniper_hs stays 1 while spectator connected");
+
+		/* 18d. Map transition (SV_Vote_Reset) keeps captured defaults & active human tracking */
+		mock_clients[1].state = cs_connected;
+		SV_Vote_Reset ();
+		SV_Vote_Frame ();
+		CHECK (strcmp (Cvar_VariableString ("timelimit"), "30") == 0, "map transition with cs_connected human does not reset");
+		mock_clients[1].state = cs_spawned;
+
+		/* 18e. Spectator disconnects while BOTH bots remain connected -> ALL options reset to server.cfg defaults! */
+		Mock_ResetCaptures ();
+		mock_clients[1].state = cs_zombie;
+		mock_clients[1].name[0] = 0;
+		SV_Vote_ClientDrop (&mock_clients[1]);
+		CHECK (strcmp (Cvar_VariableString ("timelimit"), "15") == 0, "timelimit restored to server.cfg default 15");
+		CHECK (strcmp (Cvar_VariableString ("sv_gravity"), "750") == 0, "sv_gravity restored to server.cfg default 750");
+		CHECK (strcmp (Cvar_VariableString ("crash_sniper_hs"), "0") == 0, "crash_sniper_hs restored to 0");
+		CHECK (strcmp (Cvar_VariableString ("crash_pointblank_2x"), "1") == 0, "crash_pointblank_2x restored to 1");
+		CHECK (strcmp (Cvar_VariableString ("sv_reload_cancel"), "1") == 0, "sv_reload_cancel restored to 1");
+		CHECK (strcmp (Cvar_VariableString ("g_weapon_cancel"), "1") == 0, "paired g_weapon_cancel restored to 1");
+		CHECK (strcmp (Cvar_VariableString ("crash_weap_order"), "1") == 0, "late cvar crash_weap_order restored to 1");
+		CHECK (strcmp (Cvar_VariableString ("jb_skill"), "1.00") == 0, "mod-changed jb_skill restored to 1.00");
+		CHECK (cv_realmode->latched_string && strcmp (cv_realmode->latched_string, "0") == 0, "latched dm_realmode restored to 0");
+		CHECK (strstr (cap_com_printf, "restored") != NULL, "empty-server reset logged once");
+
+		/* 18f. Server stays empty (bots still connected) -> zero spam on subsequent frames */
+		Mock_ResetCaptures ();
+		for (f = 0; f < 10; f++)
+			SV_Vote_Frame ();
+		CHECK (cap_com_printf[0] == 0, "no repeated reset spam while server stays empty");
+
+		/* 18g. New human reconnects -> receives restored defaults in menu */
+		mock_clients[0].state = cs_spawned;
+		strcpy (mock_clients[0].name, "ReturnPlayer");
+		mock_clients[0].edict = &mock_edicts[1];
+		mock_clients[0].edict->client = &mock_gclients[0];
+		SV_Vote_ClientBegin (&mock_clients[0]);
+		Mock_ResetCaptures ();
+		SendCmd (&mock_clients[0], "vote");
+		SendCmd (&mock_clients[0], "2"); /* Server Options p1 */
+		SendCmd (&mock_clients[0], "7"); /* p2 */
+		CHECK (strstr (cap_centerprint[cap_centerprint_count - 1], "1. Sniper 1-Shot HS [OFF]") != NULL,
+			"reconnecting human sees restored Sniper 1-Shot HS [OFF]");
+		SendCmd (&mock_clients[0], "0");
+
+		/* 18h. Disconnect during map transition without ClientDrop -> SV_Vote_Frame detects 0 humans and restores */
+		CHECK (SendCmd (&mock_clients[0], "voteset cashlimit 5000") == true, "human votes cashlimit 5000");
+		CHECK (strcmp (Cvar_VariableString ("cashlimit"), "5000") == 0, "cashlimit changed to 5000");
+		SV_Vote_Reset ();
+		mock_clients[0].state = cs_free;
+		mock_clients[0].name[0] = 0;
+		Mock_ResetCaptures ();
+		SV_Vote_Frame ();
+		CHECK (strcmp (Cvar_VariableString ("cashlimit"), "3000") == 0,
+			"cashlimit restored to 3000 after silent drop across map transition");
+		CHECK (strstr (cap_com_printf, "restored 1 voteable option") != NULL,
+			"exact count (1) restored after map-transition drop");
+
+		/* 18i. Pre-zombie ClientDrop ordering (kingpin engine calls SV_Vote_ClientDrop BEFORE setting cs_zombie) */
+		mock_clients[0].state = cs_spawned;
+		strcpy (mock_clients[0].name, "EngineDropHuman");
+		mock_clients[0].edict = &mock_edicts[1];
+		mock_clients[0].edict->client = &mock_gclients[0];
+		SV_Vote_ClientBegin (&mock_clients[0]);
+		CHECK (SendCmd (&mock_clients[0], "voteset fraglimit 50") == true, "human votes fraglimit 50");
+		CHECK (strcmp (Cvar_VariableString ("fraglimit"), "50") == 0, "fraglimit changed to 50");
+		Mock_ResetCaptures ();
+		/* Deliberately keep state==cs_spawned & name intact during SV_Vote_ClientDrop (engine order) */
+		SV_Vote_ClientDrop (&mock_clients[0]);
+		mock_clients[0].state = cs_zombie;
+		mock_clients[0].name[0] = 0;
+		CHECK (strcmp (Cvar_VariableString ("fraglimit"), "30") == 0,
+			"fraglimit restored to 30 when ClientDrop is called before cs_zombie (engine order)");
+		CHECK (strstr (cap_com_printf, "restored 1 voteable option") != NULL,
+			"pre-zombie ClientDrop restores immediately and logs once");
 	}
 
 	if (dump)
