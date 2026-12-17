@@ -260,8 +260,10 @@ typedef struct client_s
 	qboolean		has_xdownload;		// MH: svc_xdownload is supported
 	qboolean		has_modstack;		// Joyeuse: client supports modstack & @moddir downloads
 	qboolean		has_vote_proto;		// KPX: client sent "vote=1"
+	qboolean		has_vote_mapcat;	// KPX: client sent "vmapcat=1" or "\x7fp vmaps 2" (catalog delta + hash skip)
 	qboolean		has_kpxopts;		// KPX: client sent "kpxopts=1" (synced server options & "\x7Fp" visuals)
 	int				vote_map_cursor;	// KPX: incremental vote maplist streaming cursor (-1 = idle)
+	unsigned int	vote_map_req_hash;	// KPX: client's cached maplist CRC32 from "\x7fp vmaps 2 <hash>" (0 = none)
 #else
 	//r1: compress downloads?
 	qboolean		downloadCompressed;

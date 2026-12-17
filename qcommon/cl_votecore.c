@@ -204,9 +204,47 @@ int KP_Vote_IsCrashGamedir (const char *gdir)
 	return 0;
 }
 
+int KP_Vote_IsKpq2Gamedir (const char *gdir)
+{
+	const char *end, *seg;
+	size_t len, i;
+
+	if (!gdir || !gdir[0])
+		return 0;
+
+	end = gdir + strlen (gdir);
+	while (end > gdir && (end[-1] == '/' || end[-1] == '\\'))
+		end--;
+	if (end == gdir)
+		return 0;
+
+	seg = end;
+	while (seg > gdir && seg[-1] != '/' && seg[-1] != '\\')
+		seg--;
+	len = (size_t)(end - seg);
+	if (len < 4)
+		return 0;
+
+	for (i = 0; i + 4 <= len; i++)
+	{
+		if (EqCILen (seg + i, "kpq2", 4))
+			return 1;
+	}
+	return 0;
+}
+
+int KP_Vote_IsKpq2Map (const char *bsp)
+{
+	if (!bsp || !bsp[0])
+		return 0;
+	return StrContainsI (bsp, "kpq2");
+}
+
 int KP_Vote_MapMatchesMode (const kp_vote_map_t *m, int dm, int tp, const char *gdir)
 {
 	if (!m)
+		return 0;
+	if (KP_Vote_IsKpq2Map (m->bsp) && !KP_Vote_IsKpq2Gamedir (gdir))
 		return 0;
 	if (dm == 0)
 		return 1;
@@ -1082,6 +1120,7 @@ int KP_Vote_IsSafeServerCvar (const char *name, const char *value)
 		"weapon_spawn_delay",
 		"sv_killer_health", "sv_killer_armor",
 		"sv_ragdoll_corpses", "sv_gore",
+		"crash_weap_order", "crash_round_hold",
 		NULL
 	};
 	static const char *const allowed_prefixes[] = {
@@ -1472,26 +1511,299 @@ int KP_Vote_NextMapSortMode (int sort_mode)
 	return (sort_mode + 1) % KP_MAPSORT_COUNT;
 }
 
-int KP_Vote_BaselineMapPlays (const char *bsp)
+int KP_Vote_CatalogCount (void)
+{
+	return KP_VOTE_CATALOG_COUNT;
+}
+
+int KP_Vote_LookupCatalog (const char *bsp, kp_vote_catalog_info_t *out)
 {
 	int lo = 0;
-	int hi = KP_VOTE_BASELINE_COUNT - 1;
+	int hi = KP_VOTE_CATALOG_COUNT - 1;
 
+	if (out)
+		memset (out, 0, sizeof(*out));
 	if (!bsp || !bsp[0])
 		return 0;
 
 	while (lo <= hi)
 	{
 		int mid = lo + (hi - lo) / 2;
-		int cmp = CmpCI (bsp, kp_vote_baseline_maps[mid].bsp);
+		int cmp = CmpCI (bsp, kp_vote_catalog[mid].bsp);
 		if (cmp == 0)
-			return kp_vote_baseline_maps[mid].plays;
+		{
+			if (out)
+			{
+				out->bsp        = kp_vote_catalog[mid].bsp;
+				out->title      = kp_vote_catalog[mid].title;
+				out->flags      = (int)kp_vote_catalog[mid].flags;
+				out->base_plays = (int)kp_vote_catalog[mid].base_plays;
+				out->base_mtime = kp_vote_catalog[mid].base_mtime;
+			}
+			return 1;
+		}
 		if (cmp < 0)
 			hi = mid - 1;
 		else
 			lo = mid + 1;
 	}
 	return 0;
+}
+
+int KP_Vote_BaselineMapPlays (const char *bsp)
+{
+	kp_vote_catalog_info_t info;
+	if (KP_Vote_LookupCatalog (bsp, &info))
+		return info.base_plays;
+	return 0;
+}
+
+static unsigned int VoteCrc32UpdateByte (unsigned int crc, unsigned char b)
+{
+	int k;
+	crc ^= (unsigned int)b;
+	for (k = 0; k < 8; k++)
+	{
+		if (crc & 1u)
+			crc = (crc >> 1) ^ 0xEDB88320u;
+		else
+			crc >>= 1;
+	}
+	return crc;
+}
+
+static unsigned int VoteCrc32UpdateU32 (unsigned int crc, unsigned int v)
+{
+	crc = VoteCrc32UpdateByte (crc, (unsigned char)(v & 0xFFu));
+	crc = VoteCrc32UpdateByte (crc, (unsigned char)((v >> 8) & 0xFFu));
+	crc = VoteCrc32UpdateByte (crc, (unsigned char)((v >> 16) & 0xFFu));
+	crc = VoteCrc32UpdateByte (crc, (unsigned char)((v >> 24) & 0xFFu));
+	return crc;
+}
+
+static unsigned int VoteCrc32UpdateStrLower (unsigned int crc, const char *s)
+{
+	if (!s)
+		return crc;
+	while (*s)
+	{
+		crc = VoteCrc32UpdateByte (crc, (unsigned char)tolower ((unsigned char)*s));
+		s++;
+	}
+	return crc;
+}
+
+static unsigned int VoteCrc32UpdateStr (unsigned int crc, const char *s)
+{
+	if (!s)
+		return crc;
+	while (*s)
+	{
+		crc = VoteCrc32UpdateByte (crc, (unsigned char)*s);
+		s++;
+	}
+	return crc;
+}
+
+unsigned int KP_Vote_HashMapList (const kp_vote_map_t *maps, int count)
+{
+	unsigned int crc = 0xFFFFFFFFu;
+	int i;
+
+	if (!maps || count <= 0)
+		return 0u;
+
+	crc = VoteCrc32UpdateU32 (crc, (unsigned int)count);
+	for (i = 0; i < count; i++)
+	{
+		crc = VoteCrc32UpdateStrLower (crc, maps[i].bsp);
+		crc = VoteCrc32UpdateByte (crc, 0x1Fu);
+		crc = VoteCrc32UpdateStr (crc, maps[i].title);
+		crc = VoteCrc32UpdateByte (crc, 0x1Fu);
+		crc = VoteCrc32UpdateU32 (crc, (unsigned int)(maps[i].plays > 0 ? maps[i].plays : 0));
+		crc = VoteCrc32UpdateU32 (crc, maps[i].mtime);
+		crc = VoteCrc32UpdateByte (crc, 0x1Eu);
+	}
+	crc ^= 0xFFFFFFFFu;
+	return (crc == 0u) ? 1u : crc;
+}
+
+int KP_Vote_ParseMapCacheLine (const char *line, char *out_bsp, int bsp_size,
+	unsigned int *out_filesize, unsigned int *out_mtime, int *out_flags,
+	char *out_title, int title_size)
+{
+	const char *p;
+	int n = 0;
+	unsigned int fsize = 0u, mtime = 0u;
+	int flags = 0;
+	int has_digits;
+
+	if (out_bsp && bsp_size > 0) out_bsp[0] = 0;
+	if (out_title && title_size > 0) out_title[0] = 0;
+	if (out_filesize) *out_filesize = 0u;
+	if (out_mtime) *out_mtime = 0u;
+	if (out_flags) *out_flags = 0;
+
+	if (!line)
+		return 0;
+	p = line;
+	while (*p == ' ' || *p == '\t')
+		p++;
+	if (!*p || *p == '#' || *p == '\r' || *p == '\n')
+		return 0;
+
+	/* Field 1: bsp */
+	while (*p && *p != ',' && *p != '\r' && *p != '\n')
+	{
+		if (out_bsp && n + 1 < bsp_size)
+			out_bsp[n++] = *p;
+		p++;
+	}
+	if (out_bsp && bsp_size > 0)
+		out_bsp[n] = 0;
+	if (*p != ',' || n == 0)
+		return 0;
+	if (out_bsp && EqCI (out_bsp, "bsp"))
+		return 0; /* CSV header line */
+	p++;
+
+	/* Field 2: filesize */
+	has_digits = 0;
+	while (*p >= '0' && *p <= '9')
+	{
+		unsigned int d = (unsigned int)(*p - '0');
+		if (fsize < 429496729u || (fsize == 429496729u && d <= 5u))
+			fsize = fsize * 10u + d;
+		has_digits = 1;
+		p++;
+	}
+	if (!has_digits || *p != ',')
+		return 0;
+	p++;
+
+	/* Field 3: mtime */
+	has_digits = 0;
+	while (*p >= '0' && *p <= '9')
+	{
+		unsigned int d = (unsigned int)(*p - '0');
+		if (mtime < 429496729u || (mtime == 429496729u && d <= 5u))
+			mtime = mtime * 10u + d;
+		has_digits = 1;
+		p++;
+	}
+	if (!has_digits || *p != ',')
+		return 0;
+	p++;
+
+	/* Field 4: flags */
+	has_digits = 0;
+	while (*p >= '0' && *p <= '9')
+	{
+		if (flags < 1000000)
+			flags = flags * 10 + (*p - '0');
+		has_digits = 1;
+		p++;
+	}
+	if (!has_digits || *p != ',')
+		return 0;
+	p++;
+
+	/* Field 5: title (optional RFC-4180 double-quoted CSV string) */
+	n = 0;
+	if (*p == '"')
+	{
+		p++;
+		while (*p && *p != '\r' && *p != '\n')
+		{
+			if (*p == '"')
+			{
+				if (p[1] == '"')
+				{
+					if (out_title && n + 1 < title_size)
+						out_title[n++] = '"';
+					p += 2;
+					continue;
+				}
+				p++;
+				break;
+			}
+			if (out_title && n + 1 < title_size)
+				out_title[n++] = *p;
+			p++;
+		}
+	}
+	else
+	{
+		while (*p && *p != '\r' && *p != '\n')
+		{
+			if (out_title && n + 1 < title_size)
+				out_title[n++] = *p;
+			p++;
+		}
+	}
+	if (out_title && title_size > 0)
+		out_title[n] = 0;
+
+	if (out_filesize) *out_filesize = fsize;
+	if (out_mtime) *out_mtime = mtime;
+	if (out_flags) *out_flags = flags;
+	return 1;
+}
+
+int KP_Vote_FormatMapCacheLine (const char *bsp, unsigned int filesize, unsigned int mtime,
+	int flags, const char *title, char *out_line, int out_size)
+{
+	int len;
+	int need_quote = 0;
+	const char *t = title ? title : "";
+	const char *p;
+
+	if (!bsp || !bsp[0] || !out_line || out_size < 32)
+		return 0;
+
+	for (p = t; *p; p++)
+	{
+		if (*p == ',' || *p == '"' || *p == '\r' || *p == '\n')
+		{
+			need_quote = 1;
+			break;
+		}
+	}
+
+	len = _snprintf (out_line, (size_t)out_size, "%s,%u,%u,%d,", bsp, filesize, mtime, flags);
+	if (len < 0 || len >= out_size - 2)
+		return 0;
+
+	if (need_quote)
+	{
+		if (len + 2 >= out_size)
+			return 0;
+		out_line[len++] = '"';
+		for (p = t; *p && len + 3 < out_size; p++)
+		{
+			char c = (*p == '\r' || *p == '\n' || *p == '\t' || *p == '|') ? ' ' : *p;
+			if (c == '"')
+			{
+				if (len + 4 >= out_size)
+					break;
+				out_line[len++] = '"';
+				out_line[len++] = '"';
+			}
+			else
+				out_line[len++] = c;
+		}
+		out_line[len++] = '"';
+	}
+	else
+	{
+		for (p = t; *p && len + 2 < out_size; p++)
+		{
+			char c = (*p == '\r' || *p == '\n' || *p == '\t' || *p == '|') ? ' ' : *p;
+			out_line[len++] = c;
+		}
+	}
+	out_line[len] = 0;
+	return len;
 }
 
 void KP_Vote_FormatMapDate (unsigned int mtime, char *out, int out_size)
@@ -1677,7 +1989,7 @@ int KP_Vote_ApplyMapPlaysBatch (kp_vote_map_t *maps, int count, const char *payl
 							maps[i].plays = val;
 						touched = 1;
 					}
-					if (has_mtime && mtime_val > 0u)
+					if (has_mtime)
 					{
 						maps[i].mtime = mtime_val;
 						touched = 1;

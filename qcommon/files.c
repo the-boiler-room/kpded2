@@ -2461,4 +2461,102 @@ qboolean FS_ReadBspMeta (const char *bspname, char *out_title, int title_size, i
 {
 	return FS_ReadBspMetaEx (bspname, out_title, title_size, out_flags, NULL);
 }
+
+static qboolean FS_StatLocalPath (const char *ospath, unsigned int *out_size, unsigned int *out_mtime)
+{
+#ifdef _WIN32
+	struct __stat64 st;
+	if (_stat64 (ospath, &st) != 0 || st.st_size < 16)
+		return false;
+	if (out_size)
+		*out_size = (st.st_size > 0xFFFFFFFFLL) ? 0xFFFFFFFFu : (unsigned int)st.st_size;
+	if (out_mtime)
+		*out_mtime = (st.st_mtime >= 852076800 && st.st_mtime <= 4294967000LL) ? (unsigned int)st.st_mtime : 0u;
+	return true;
+#else
+	struct stat st;
+	if (stat (ospath, &st) != 0 || st.st_size < 16)
+		return false;
+	if (out_size)
+		*out_size = ((unsigned long long)st.st_size > 0xFFFFFFFFULL) ? 0xFFFFFFFFu : (unsigned int)st.st_size;
+	if (out_mtime)
+		*out_mtime = (st.st_mtime >= 852076800 && (unsigned long long)st.st_mtime <= 4294967000ULL) ? (unsigned int)st.st_mtime : 0u;
+	return true;
+#endif
+}
+
+/*
+===========
+FS_StatBsp
+
+Lightweight size + mtime lookup for maps/<bspname>.bsp matching FS_FOpenFile search order
+without opening or reading loose BSP files (uses stat() for loose files and O(log N)
+in-memory rbtree lookup for .pak entries).
+===========
+*/
+qboolean FS_StatBsp (const char *bspname, unsigned int *out_size, unsigned int *out_mtime)
+{
+	char			path[MAX_QPATH];
+	char			lowered[MAX_QPATH];
+	char			netpath[MAX_OSPATH];
+	filelink_t		*link;
+	searchpath_t	*search;
+
+	if (out_size)
+		*out_size = 0u;
+	if (out_mtime)
+		*out_mtime = 0u;
+	if (!bspname || !bspname[0])
+		return false;
+
+	Com_sprintf (path, sizeof(path), "maps/%s.bsp", bspname);
+	Q_strncpy (lowered, path, sizeof(lowered) - 1);
+	lowered[sizeof(lowered) - 1] = 0;
+	fast_strlwr (lowered);
+
+	if (!fs_noextern || !fs_noextern->intvalue)
+	{
+		for (link = fs_links; link; link = link->next)
+		{
+			if (!strncmp (path, link->from, link->fromlength))
+			{
+				Com_sprintf (netpath, sizeof(netpath), "%s%s", link->to, path + link->fromlength);
+				return FS_StatLocalPath (netpath, out_size, out_mtime);
+			}
+		}
+	}
+
+	for (search = fs_searchpaths; search; search = search->next)
+	{
+		if (search->pack)
+		{
+			pack_t *pak = search->pack;
+			if (pak->type == PAK_QUAKE && pak->rb)
+			{
+				void *found = rbfind (lowered, pak->rb);
+				if (found)
+				{
+					packfile_t *entry = *(packfile_t **)found;
+					if (entry && entry->filelen >= 16)
+					{
+						if (out_size)
+							*out_size = (unsigned int)entry->filelen;
+						if (out_mtime)
+							*out_mtime = FS_GetHandleMtime (pak->h.handle, pak->filename);
+						return true;
+					}
+					return false;
+				}
+			}
+		}
+		else if (!fs_noextern || !fs_noextern->intvalue)
+		{
+			Com_sprintf (netpath, sizeof(netpath), "%s/%s", search->filename, path);
+			if (FS_StatLocalPath (netpath, out_size, out_mtime))
+				return true;
+		}
+	}
+
+	return false;
+}
 #endif

@@ -40,6 +40,8 @@ nettest: dirs $(OUT)\kpx_net_test.exe
 
 plugintest: dirs plugins $(OUT)\kpx_plugin_test.exe
 
+votetest: dirs $(OUT)\kpx_vote_test.exe
+
 $(OUT)\kpx_plugin_test.exe: kpx_plugin_test.c server\sv_plugin.c server\sv_plugin.h qcommon\files.c qcommon\cl_votecore.c qcommon\redblack.c game\q_shared.c game\kp_plugin_api.h
 	@if not exist $(OUT)\testobj mkdir $(OUT)\testobj
 	cl /nologo /O2 /Oi /GS- /MT /W3 /arch:SSE2 /fp:precise /D KINGPIN /D DEDICATED_ONLY /D WIN32 /D NDEBUG /D _CRT_SECURE_NO_WARNINGS /D _CRT_NONSTDC_NO_DEPRECATE /Izlib /D TEST_PLUGIN_A /wd4244 /wd4305 /wd4018 /wd4996 /I. /LD /Fo$(OUT)\testobj\ /Fe$(OUT)\test_plug_a.dll kpx_plugin_test.c /link /MACHINE:X86 /SAFESEH:NO
@@ -53,6 +55,10 @@ $(OUT)\kpx_qbsp_test.exe: kpx_qbsp_test.c qcommon\cmodel.c game\q_shared.c qcomm
 $(OUT)\kpx_net_test.exe: kpx_net_test.c qcommon\common.c qcommon\net_chan.c qcommon\pmove.c game\q_shared.c qcommon\kpx_proto.h game\game.h
 	@if not exist $(OUT)\testobj mkdir $(OUT)\testobj
 	cl /nologo /O2 /Oi /GS- /MT /W3 /arch:SSE2 /fp:precise /D KINGPIN /D DEDICATED_ONLY /D WIN32 /D NDEBUG /D _CRT_SECURE_NO_WARNINGS /D _CRT_NONSTDC_NO_DEPRECATE /Izlib /wd4244 /wd4305 /wd4018 /wd4996 /I. /Fo$(OUT)\testobj\ /Fe$@ kpx_net_test.c qcommon\common.c qcommon\net_chan.c qcommon\pmove.c game\q_shared.c winmm.lib
+
+$(OUT)\kpx_vote_test.exe: server\sv_vote_test.c server\sv_vote.c qcommon\cl_votecore.c game\q_shared.c server\sv_vote.h qcommon\cl_votecore.h qcommon\kp_vote_baseline.h
+	@if not exist $(OUT)\testobj mkdir $(OUT)\testobj
+	cl /nologo /O2 /Oi /GS- /MT /W3 /arch:SSE2 /fp:precise /D KINGPIN /D DEDICATED_ONLY /D WIN32 /D NDEBUG /D _CRT_SECURE_NO_WARNINGS /D _CRT_NONSTDC_NO_DEPRECATE /Izlib /wd4244 /wd4305 /wd4018 /wd4996 /I. /Fo$(OUT)\testobj\ /Fe$@ server\sv_vote_test.c server\sv_vote.c qcommon\cl_votecore.c game\q_shared.c
 
 dirs:
 	@if not exist $(OBJ) mkdir $(OBJ)

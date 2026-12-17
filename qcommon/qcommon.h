@@ -1106,6 +1106,7 @@ qboolean	FS_FindFileOwnerModDir (const char *relpath, char *out_moddir, int out_
 char		**FS_ListMapsAll (int *out_num);
 qboolean	FS_ReadBspMeta (const char *bspname, char *out_title, int title_size, int *out_flags);
 qboolean	FS_ReadBspMetaEx (const char *bspname, char *out_title, int title_size, int *out_flags, unsigned int *out_mtime);
+qboolean	FS_StatBsp (const char *bspname, unsigned int *out_size, unsigned int *out_mtime);
 #endif
 
 qboolean FS_ExistsInGameDir (char *filename);

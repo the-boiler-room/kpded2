@@ -788,6 +788,8 @@ static const kpx_sync_opt_t kpx_sync_opts[] = {
 	{ "crash_melee_50",         NULL },
 	{ "crash_backstab",         NULL },
 	{ "crash_radar_teammates",  NULL },
+	{ "crash_weap_order",       NULL },
+	{ "crash_round_hold",       NULL },
 	{ "jb_crash_bot_vip",       NULL },
 	{ "jb_crash_bot_bomb",      NULL },
 	{ "dm_ragdoll_corpses",     NULL },

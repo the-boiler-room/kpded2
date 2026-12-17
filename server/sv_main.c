@@ -1733,6 +1733,10 @@ gotnewcl:
 		{
 			newcl->has_vote_proto = true;
 		}
+		if (!strcmp(p, "vmapcat=1"))
+		{
+			newcl->has_vote_mapcat = true;
+		}
 		if (!strcmp(p, "kpxopts=1"))
 		{
 			newcl->has_kpxopts = true;

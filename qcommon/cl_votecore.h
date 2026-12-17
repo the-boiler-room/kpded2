@@ -110,8 +110,36 @@ void KP_Vote_SortMaps (kp_vote_map_t *maps, int count, int sort_mode);
 const char *KP_Vote_MapSortLabel (int sort_mode);
 int KP_Vote_NextMapSortMode (int sort_mode);
 
+/* Read-only map metadata catalog entry (baked from tools/data/kpx_map_catalog.csv). */
+typedef struct
+{
+	const char		*bsp;
+	const char		*title;
+	int				flags;			/* KP_MAPFLAG_* */
+	int				base_plays;		/* demo-derived baseline play count */
+	unsigned int	base_mtime;		/* canonical earliest BSP timestamp (Unix epoch seconds, 0 = unknown) */
+} kp_vote_catalog_info_t;
+
+/* Looks up bsp in the strictly read-only baked map catalog (O(log N) binary search).
+   Returns 1 and fills *out if found, 0 otherwise. */
+int KP_Vote_LookupCatalog (const char *bsp, kp_vote_catalog_info_t *out);
+
+/* Total number of maps baked into the read-only catalog. */
+int KP_Vote_CatalogCount (void);
+
 /* Demo-derived baseline play count for bsp (case-insensitive binary search; 0 if unknown). */
 int KP_Vote_BaselineMapPlays (const char *bsp);
+
+/* Computes deterministic non-zero IEEE CRC32 over sorted map names, titles, play totals, and mtimes.
+   Returns 0 only when maps is NULL or count <= 0. */
+unsigned int KP_Vote_HashMapList (const kp_vote_map_t *maps, int count);
+
+/* Server-side disk scan cache CSV helpers (<gamedir>/kpx_mapcache.csv: bsp,filesize,mtime,flags,title). */
+int KP_Vote_ParseMapCacheLine (const char *line, char *out_bsp, int bsp_size,
+	unsigned int *out_filesize, unsigned int *out_mtime, int *out_flags,
+	char *out_title, int title_size);
+int KP_Vote_FormatMapCacheLine (const char *bsp, unsigned int filesize, unsigned int mtime,
+	int flags, const char *title, char *out_line, int out_size);
 
 /* Formats a Unix epoch timestamp into UTC "YYYY-MM-DD" (writes "" when mtime == 0). */
 void KP_Vote_FormatMapDate (unsigned int mtime, char *out, int out_size);
@@ -177,6 +205,12 @@ void KP_Vote_ParseEntLump (const char *ents, int len, char *out_title, int title
 
 /* Returns 1 if gdir refers to a Crash mod gamedir (last path segment is "crash", "crash_*", or "*_crash"). */
 int KP_Vote_IsCrashGamedir (const char *gdir);
+
+/* Returns 1 if gdir refers to a KPQ2 mod gamedir (last path segment contains "kpq2", case-insensitive). */
+int KP_Vote_IsKpq2Gamedir (const char *gdir);
+
+/* Returns 1 if bsp refers to a KPQ2 map (contains "kpq2", case-insensitive). */
+int KP_Vote_IsKpq2Map (const char *bsp);
 
 /* Returns 1 if map m is allowed for the server's active gamemode (deathmatch, teamplay, gamedir). */
 int KP_Vote_MapMatchesMode (const kp_vote_map_t *m, int dm, int tp, const char *gdir);

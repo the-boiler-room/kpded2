@@ -20,6 +20,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+#include <direct.h>
+#endif
 
 /* ---- Minimal engine globals & mock state ---- */
 server_static_t	svs;
@@ -289,12 +292,20 @@ void EXPORT FS_FreeFile (void *buffer) { (void)buffer; }
 
 static char *mock_map_files[] = {
 	"kpdm1.bsp", "kpdm2.bsp", "kpdm3.bsp", "kpdm4.bsp", "kpdm5.bsp",
-	"team_rc.bsp", "team_sr.bsp", "bom_factory.bsp", NULL
+	"team_rc.bsp", "team_sr.bsp", "bom_factory.bsp",
+	"kpq2dm1.bsp", "kpq2-team_jf_beta.bsp", NULL
 };
+
+static int			mock_read_bsp_calls = 0;
+static unsigned int	mock_kpdm1_size = 500000u;
+static unsigned int	mock_kpdm1_mtime = 930700800u;
+static const char	*mock_kpdm2_title_override = NULL;
+static unsigned int	mock_kpdm2_mtime = 1700000000u;
+static qboolean		mock_use_catalog_meta = false;
 
 char **FS_ListMapsAll (int *out_num)
 {
-	int n = 8, i;
+	int n = 10, i;
 	char **arr = (char **)malloc (sizeof(char *) * (size_t)(n + 1));
 	for (i = 0; i < n; i++)
 		arr[i] = _strdup (mock_map_files[i]);
@@ -304,26 +315,73 @@ char **FS_ListMapsAll (int *out_num)
 	return arr;
 }
 
-qboolean FS_ReadBspMetaEx (const char *bspname, char *out_title, int title_size, int *out_flags, unsigned int *out_mtime)
+qboolean FS_StatBsp (const char *bspname, unsigned int *out_size, unsigned int *out_mtime)
 {
+	kp_vote_catalog_info_t cat;
 	if (!bspname || !bspname[0])
 		return false;
+	if (Q_stricmp (bspname, "kpdm1") == 0)
+	{
+		if (out_size) *out_size = mock_kpdm1_size;
+		if (out_mtime) *out_mtime = mock_kpdm1_mtime;
+		return true;
+	}
+	if (Q_stricmp (bspname, "kpdm2") == 0)
+	{
+		if (out_size) *out_size = 600000u;
+		if (out_mtime) *out_mtime = mock_kpdm2_mtime;
+		return true;
+	}
+	if (out_size)
+		*out_size = 400000u;
+	if (out_mtime)
+	{
+		if (mock_use_catalog_meta && KP_Vote_LookupCatalog (bspname, &cat))
+			*out_mtime = cat.base_mtime;
+		else
+			*out_mtime = 1700000000u;
+	}
+	return true;
+}
+
+qboolean FS_ReadBspMetaEx (const char *bspname, char *out_title, int title_size, int *out_flags, unsigned int *out_mtime)
+{
+	kp_vote_catalog_info_t cat;
+	int cat_ok = KP_Vote_LookupCatalog (bspname, &cat);
+
+	if (!bspname || !bspname[0])
+		return false;
+	mock_read_bsp_calls++;
 	if (out_title && title_size > 0)
 	{
-		strncpy (out_title, bspname, (size_t)(title_size - 1));
+		const char *t = bspname;
+		if (Q_stricmp (bspname, "kpdm2") == 0 && mock_kpdm2_title_override)
+			t = mock_kpdm2_title_override;
+		else if (mock_use_catalog_meta && cat_ok)
+			t = cat.title;
+		strncpy (out_title, t, (size_t)(title_size - 1));
 		out_title[title_size - 1] = 0;
 	}
 	if (out_flags)
 	{
 		if (strncmp (bspname, "bom_", 4) == 0)
 			*out_flags = KP_MAPFLAG_CRASH;
-		else if (strncmp (bspname, "team_", 5) == 0)
+		else if (strncmp (bspname, "team_", 5) == 0 || strstr (bspname, "team_") != NULL)
 			*out_flags = KP_MAPFLAG_BAGMAN | KP_MAPFLAG_DM;
 		else
 			*out_flags = KP_MAPFLAG_DM;
 	}
 	if (out_mtime)
-		*out_mtime = 1700000000u;
+	{
+		if (Q_stricmp (bspname, "kpdm1") == 0)
+			*out_mtime = mock_kpdm1_mtime;
+		else if (Q_stricmp (bspname, "kpdm2") == 0)
+			*out_mtime = mock_kpdm2_mtime;
+		else if (mock_use_catalog_meta && cat_ok)
+			*out_mtime = cat.base_mtime;
+		else
+			*out_mtime = 1700000000u;
+	}
 	return true;
 }
 
@@ -374,6 +432,8 @@ static qboolean SendCmd (client_t *cl, const char *cmdline)
 	sv_client = cl;
 	sv_player = cl->edict;
 	Cmd_TokenizeString (buf, false);
+	if ((unsigned char)buf[0] == 0x7f)
+		return SV_Vote_HandlePatchCmd (cl);
 	return SV_Vote_HandleClientCmd (cl);
 }
 
@@ -403,10 +463,10 @@ static void AssertCenterprintGeometry (const char *cp, const char *ctx)
 		if (cur_cols > max_cols) max_cols = cur_cols;
 		lines++;
 	}
-	if (lines > 12 || max_cols > 40)
+	if (lines > 12 || max_cols > 38)
 	{
 		g_fail++;
-		fprintf (stderr, "FAIL [%s]: centerprint geometry lines=%d (max 12), max_cols=%d (max 40)\n%s\n",
+		fprintf (stderr, "FAIL [%s]: centerprint geometry lines=%d (max 12), max_cols=%d (max 38)\n%s\n",
 			ctx, lines, max_cols, cp);
 	}
 	else
@@ -509,7 +569,7 @@ int main (int argc, char **argv)
 	Mock_ResetCaptures ();
 	CHECK (SendCmd (&mock_clients[0], "use pistol") == true, "key 2 opens Server Options");
 	AssertCenterprintGeometry (cap_centerprint[0], "Crash Server Options p1");
-	CHECK (strstr (cap_centerprint[0], "=== SERVER OPTIONS (1/8) ===") != NULL, "Crash options page 1/8");
+	CHECK (strstr (cap_centerprint[0], "=== SERVER OPTIONS (1/9) ===") != NULL, "Crash options page 1/9");
 	CHECK (strstr (cap_centerprint[0], "1. Map Time Limit") != NULL, "Crash Map Time Limit listed");
 	CHECK (strstr (cap_centerprint[0], "7. Next") != NULL, "Next Page hint on page 1");
 	CHECK (strstr (cap_centerprint[0], "6. Prev") == NULL, "No Prev hint on page 1");
@@ -518,7 +578,7 @@ int main (int argc, char **argv)
 	Mock_ResetCaptures ();
 	CHECK (SendCmd (&mock_clients[0], "use sniper") == true, "Crash weapon 7 (use sniper) -> Next Page");
 	AssertCenterprintGeometry (cap_centerprint[0], "Crash Server Options p2");
-	CHECK (strstr (cap_centerprint[0], "=== SERVER OPTIONS (2/8) ===") != NULL, "Advanced to page 2/8");
+	CHECK (strstr (cap_centerprint[0], "=== SERVER OPTIONS (2/9) ===") != NULL, "Advanced to page 2/9");
 	CHECK (strstr (cap_centerprint[0], "6. Prev  7. Next  8. Back") != NULL, "Middle page shows Prev+Next+Back");
 	CHECK (strstr (cap_centerprint[0], "1. Sniper 1-Shot HS [OFF]") != NULL, "Sniper 1-Shot HS [OFF] on page 2 slot 1");
 	CHECK (strstr (cap_centerprint[0], "2. Player Kicks [ON]") != NULL, "Player Kicks [ON] on page 2 slot 2");
@@ -529,14 +589,14 @@ int main (int argc, char **argv)
 	/* Go back to page 1 via Crash weapon 6 ("use projectile") then forward to page 3 via weapnext */
 	Mock_ResetCaptures ();
 	CHECK (SendCmd (&mock_clients[0], "use projectile") == true, "Crash weapon 6 (use projectile) -> Prev Page");
-	CHECK (strstr (cap_centerprint[0], "=== SERVER OPTIONS (1/8) ===") != NULL, "Returned to page 1/8");
+	CHECK (strstr (cap_centerprint[0], "=== SERVER OPTIONS (1/9) ===") != NULL, "Returned to page 1/9");
 	Mock_ResetCaptures ();
 	CHECK (SendCmd (&mock_clients[0], "weapnext") == true, "weapnext -> Next Page");
-	CHECK (strstr (cap_centerprint[0], "=== SERVER OPTIONS (2/8) ===") != NULL, "weapnext advanced to page 2/8");
+	CHECK (strstr (cap_centerprint[0], "=== SERVER OPTIONS (2/9) ===") != NULL, "weapnext advanced to page 2/9");
 	Mock_ResetCaptures ();
 	CHECK (SendCmd (&mock_clients[0], "weapnext") == true, "weapnext -> Page 3");
 	AssertCenterprintGeometry (cap_centerprint[0], "Crash Server Options p3");
-	CHECK (strstr (cap_centerprint[0], "=== SERVER OPTIONS (3/8) ===") != NULL, "weapnext advanced to page 3/8");
+	CHECK (strstr (cap_centerprint[0], "=== SERVER OPTIONS (3/9) ===") != NULL, "weapnext advanced to page 3/9");
 	CHECK (strstr (cap_centerprint[0], "1. Bots Carry Bomb [ON]") != NULL, "Bots Carry Bomb [ON] on page 3 slot 1");
 	CHECK (strstr (cap_centerprint[0], "2. 2x Point Blank [Shotgun]") != NULL, "2x Point Blank [Shotgun] on page 3 slot 2");
 
@@ -566,12 +626,91 @@ int main (int argc, char **argv)
 	/* 6. Toggle option directly calls voteset with opposite value (1 player -> immediate pass) */
 	SetupWorld ("crash", 1, 4, 1, true);
 	Cvar_Get ("crash_sniper_hs", "0", 0);
+	Cvar_Get ("crash_weap_order", "1", 0);
+	Cvar_Get ("crash_round_hold", "1", 0);
+	CHECK (KP_Vote_IsSafeServerCvar ("crash_weap_order", "0") == 1, "crash_weap_order allowed by safe cvar filter (0)");
+	CHECK (KP_Vote_IsSafeServerCvar ("crash_weap_order", "1") == 1, "crash_weap_order allowed by safe cvar filter (1)");
+	CHECK (KP_Vote_IsSafeServerCvar ("crash_round_hold", "0") == 1, "crash_round_hold allowed by safe cvar filter (0)");
+	CHECK (KP_Vote_IsSafeServerCvar ("crash_round_hold", "1") == 1, "crash_round_hold allowed by safe cvar filter (1)");
 	SendCmd (&mock_clients[0], "vote");
 	SendCmd (&mock_clients[0], "2"); /* typed digit 2 -> Server Options */
 	SendCmd (&mock_clients[0], "7"); /* typed digit 7 -> Page 2 */
 	Mock_ResetCaptures ();
 	SendCmd (&mock_clients[0], "use crowbar"); /* crowbar alias -> slot 1 = Sniper 1-Shot HS */
 	CHECK (Cvar_IntValue ("crash_sniper_hs") == 1, "Toggle option flipped crash_sniper_hs 0 -> 1");
+
+	/* 6b. Sweep all 9 Crash Server Options pages for <=38 cols / <=12 lines & verify crash_weap_order + crash_round_hold */
+	SendCmd (&mock_clients[0], "vote");
+	Mock_ResetCaptures ();
+	SendCmd (&mock_clients[0], "use pistol"); /* 2 = Server Options (page 1/9) */
+	{
+		int p;
+		for (p = 1; p <= 9; p++)
+		{
+			char hdr[48], ctx[48];
+			Com_sprintf (hdr, sizeof(hdr), "=== SERVER OPTIONS (%d/9) ===", p);
+			Com_sprintf (ctx, sizeof(ctx), "Crash Server Options p%d", p);
+			AssertCenterprintGeometry (cap_centerprint[0], ctx);
+			CHECK (strstr (cap_centerprint[0], hdr) != NULL, "Crash options page header matches");
+			if (p == 5)
+			{
+				CHECK (strstr (cap_centerprint[0], "2. Key Weapon Order [ON]") != NULL,
+					"Key Weapon Order [ON] on Crash options page 5 slot 2");
+				CHECK (strstr (cap_centerprint[0], "3. Pre-Round Hold 3s [ON]") != NULL,
+					"Pre-Round Hold 3s [ON] on Crash options page 5 slot 3");
+			}
+			if (p < 9)
+			{
+				Mock_ResetCaptures ();
+				CHECK (SendCmd (&mock_clients[0], "use sniper") == true, "Crash weapon 7 advances page");
+			}
+		}
+	}
+	SendCmd (&mock_clients[0], "use mk98"); /* Back to Root */
+	SendCmd (&mock_clients[0], "use mk98"); /* Close Root */
+
+	/* Toggle crash_weap_order (page 5 slot 2 -> weapon key 2 = use pistol) */
+	SendCmd (&mock_clients[0], "vote");
+	SendCmd (&mock_clients[0], "use pistol"); /* Server Options p1 */
+	SendCmd (&mock_clients[0], "use sniper"); /* p2 */
+	SendCmd (&mock_clients[0], "use sniper"); /* p3 */
+	SendCmd (&mock_clients[0], "use sniper"); /* p4 */
+	SendCmd (&mock_clients[0], "use sniper"); /* p5 */
+	Mock_ResetCaptures ();
+	CHECK (SendCmd (&mock_clients[0], "use pistol") == true, "weapon key 2 toggles Key Weapon Order");
+	CHECK (!SV_Vote_TextMenuActive (&mock_clients[0]), "menu closes after toggling Key Weapon Order");
+	CHECK (Cvar_IntValue ("crash_weap_order") == 0, "Toggle flipped crash_weap_order 1 -> 0");
+	CHECK (strstr (cap_client_print, "Key Weapon Order: OFF") != NULL, "Key Weapon Order friendly call label");
+	CHECK (strstr (cap_broadcast, "Key Weapon Order = OFF (crash_weap_order 0)") != NULL,
+		"Key Weapon Order friendly pass announcement");
+
+	/* Toggle crash_round_hold (page 5 slot 3 -> weapon key 3 = use shotgun) */
+	SendCmd (&mock_clients[0], "vote");
+	SendCmd (&mock_clients[0], "use pistol"); /* Server Options p1 */
+	SendCmd (&mock_clients[0], "use sniper"); /* p2 */
+	SendCmd (&mock_clients[0], "use sniper"); /* p3 */
+	SendCmd (&mock_clients[0], "use sniper"); /* p4 */
+	SendCmd (&mock_clients[0], "use sniper"); /* p5 */
+	CHECK (strstr (cap_centerprint[cap_centerprint_count - 1], "2. Key Weapon Order [OFF]") != NULL,
+		"Key Weapon Order reflects updated [OFF] state");
+	Mock_ResetCaptures ();
+	CHECK (SendCmd (&mock_clients[0], "use shotgun") == true, "weapon key 3 toggles Pre-Round Hold 3s");
+	CHECK (!SV_Vote_TextMenuActive (&mock_clients[0]), "menu closes after toggling Pre-Round Hold 3s");
+	CHECK (Cvar_IntValue ("crash_round_hold") == 0, "Toggle flipped crash_round_hold 1 -> 0");
+	CHECK (strstr (cap_client_print, "Pre-Round Hold 3s: OFF") != NULL, "Pre-Round Hold 3s friendly call label");
+	CHECK (strstr (cap_broadcast, "Pre-Round Hold 3s = OFF (crash_round_hold 0)") != NULL,
+		"Pre-Round Hold 3s friendly pass announcement");
+
+	/* Verify console voteset accepts on/off and rejects invalid values for both toggles */
+	Mock_ResetCaptures ();
+	CHECK (SendCmd (&mock_clients[0], "voteset crash_weap_order on") == true, "voteset crash_weap_order on handled");
+	CHECK (Cvar_IntValue ("crash_weap_order") == 1, "voteset crash_weap_order on set cvar to 1");
+	CHECK (strstr (cap_broadcast, "Key Weapon Order = ON (crash_weap_order 1)") != NULL,
+		"voteset crash_weap_order on pass announcement");
+	Mock_ResetCaptures ();
+	CHECK (SendCmd (&mock_clients[0], "voteset crash_round_hold maybe") == true, "voteset crash_round_hold invalid handled");
+	CHECK (Cvar_IntValue ("crash_round_hold") == 0, "invalid crash_round_hold value rejected");
+	CHECK (strstr (cap_client_print, "Invalid crash_round_hold value") != NULL, "invalid value notice printed");
 
 	/* 7. Bot Options submenu (pages 1 & 2, Bot Skill submenu) forwards commands to game DLL */
 	SetupWorld ("main", 1, 0, 1, true);
@@ -699,6 +838,8 @@ int main (int argc, char **argv)
 	CHECK (strstr (cap_client_print, "yes / no / abstain") != NULL, "votecommands lists yes/no/abstain");
 	CHECK (strstr (cap_client_print, "vote botskill") != NULL, "votecommands lists JoyBots commands when enabled");
 	CHECK (strstr (cap_client_print, "crash_pointblank_2x") != NULL, "votecommands lists Crash options dynamically");
+	CHECK (strstr (cap_client_print, "crash_weap_order") != NULL, "votecommands lists crash_weap_order in Crash");
+	CHECK (strstr (cap_client_print, "crash_round_hold") != NULL, "votecommands lists crash_round_hold in Crash");
 	CHECK (strstr (cap_client_print, "votecommands / votecmds") != NULL, "votecommands lists itself");
 
 	/* Without JoyBots in DM mode via `votecmds` alias on non-KPX client */
@@ -708,6 +849,8 @@ int main (int argc, char **argv)
 	CHECK (strstr (cap_client_print, "vote botskill") == NULL, "votecmds omits JoyBots section when JoyBots absent");
 	CHECK (strstr (cap_client_print, "dm_realmode") != NULL, "votecmds lists DM options");
 	CHECK (strstr (cap_client_print, "crash_pointblank_2x") == NULL, "votecmds omits Crash-only options in DM");
+	CHECK (strstr (cap_client_print, "crash_weap_order") == NULL, "votecmds omits crash_weap_order in DM");
+	CHECK (strstr (cap_client_print, "crash_round_hold") == NULL, "votecmds omits crash_round_hold in DM");
 
 	/* Bare `voteset` prints usage + mode-applicable options with live values */
 	Mock_ResetCaptures ();
@@ -753,6 +896,193 @@ int main (int argc, char **argv)
 	CHECK (SendCmd (&mock_clients[0], "voteserver 2") == true, "voteserver 2 handled");
 	CHECK (strstr (cap_client_print, "Move server: Boiler Bagman (10.0.0.2:31511)") != NULL,
 		"voteserver 2 resolved configured server #2");
+
+	/* 15. KPQ2 map filtering: omitted from non-kpq2 votemap & explicit maplist, allowed on kpq2v3 */
+	SetupWorld ("joybots_bm", 1, 1, 1, false);
+	Cvar_Set ("sv_vote_maplist", "team_rc kpq2-team_jf_beta team_sr");
+	Mock_ResetCaptures ();
+	CHECK (SendCmd (&mock_clients[0], "votemap kpq2-team_jf_beta") == true, "votemap kpq2-team_jf_beta handled on joybots_bm");
+	CHECK (strstr (cap_client_print, "not allowed") != NULL, "kpq2-team_jf_beta rejected on joybots_bm even if in sv_vote_maplist");
+	Mock_ResetCaptures ();
+	CHECK (SendCmd (&mock_clients[0], "votemap team_rc") == true, "votemap team_rc handled on joybots_bm");
+	CHECK (strstr (cap_broadcast, "Change map: team_rc") != NULL, "non-kpq2 map team_rc still allowed on joybots_bm");
+
+	SetupWorld ("main", 1, 0, 1, false);
+	Cvar_Set ("sv_vote_maplist", "");
+	Mock_ResetCaptures ();
+	CHECK (SendCmd (&mock_clients[0], "votemap kpq2dm1") == true, "votemap kpq2dm1 handled on main");
+	CHECK (strstr (cap_client_print, "not allowed") != NULL, "kpq2dm1 rejected on non-kpq2 DM server");
+
+	SetupWorld ("kpq2v3", 1, 0, 1, false);
+	Cvar_Set ("sv_vote_maplist", "");
+	Mock_ResetCaptures ();
+	CHECK (SendCmd (&mock_clients[0], "votemap kpq2dm1") == true, "votemap kpq2dm1 handled on kpq2v3");
+	CHECK (strstr (cap_broadcast, "Change map: kpq2dm1") != NULL, "kpq2dm1 allowed on kpq2v3 DM server");
+
+	SetupWorld ("kpq2v3", 1, 1, 1, false);
+	Cvar_Set ("sv_vote_maplist", "team_rc kpq2-team_jf_beta");
+	Mock_ResetCaptures ();
+	CHECK (SendCmd (&mock_clients[0], "votemap kpq2-team_jf_beta") == true, "votemap kpq2-team_jf_beta handled on kpq2v3 Bagman");
+	CHECK (strstr (cap_broadcast, "Change map: kpq2-team_jf_beta") != NULL, "kpq2-team_jf_beta allowed on kpq2v3 Bagman");
+
+	/* 16. Disk scan cache (<gamedir>/kpx_mapcache.csv): cold miss, warm hit (0 FS_ReadBspMetaEx), size/mtime invalidation */
+	{
+		const char *tmp_gdir = "build-kpx\\test_mapcache_dir";
+		char cache_file[260], plays_file[260];
+		int cold_reads, warm_reads, inv_reads;
+		kp_vote_catalog_info_t c_kpdm1;
+
+		CHECK (KP_Vote_LookupCatalog ("kpdm1", &c_kpdm1) == 1, "catalog lookup succeeds for kpdm1 in sv_vote_test");
+		_mkdir (tmp_gdir);
+		snprintf (cache_file, sizeof(cache_file), "%s\\kpx_mapcache.csv", tmp_gdir);
+		snprintf (plays_file, sizeof(plays_file), "%s\\kpx_mapplays.dat", tmp_gdir);
+		remove (cache_file);
+		remove (plays_file);
+
+		mock_use_catalog_meta = true;
+		mock_kpdm1_size = 500000u;
+		mock_kpdm1_mtime = c_kpdm1.base_mtime;
+		mock_kpdm2_title_override = "Custom Server Title For KPDM2";
+		mock_kpdm2_mtime = 1712345678u;
+
+		/* Cold scan populates disk cache */
+		SetupWorld (tmp_gdir, 1, 0, 1, false);
+		Cvar_Set ("sv_vote_maplist", "kpdm1 kpdm2 kpdm3");
+		mock_read_bsp_calls = 0;
+		mock_clients[0].has_vote_proto = true;
+		mock_clients[0].has_vote_mapcat = true;
+		mock_clients[0].lastframe = 10;
+		SendCmd (&mock_clients[0], "\x7fp vmaps 2 0");
+		SV_Vote_Frame ();
+		cold_reads = mock_read_bsp_calls;
+		CHECK (cold_reads == 3, "cold scan read all 3 BSPs via FS_ReadBspMetaEx");
+
+		/* Warm re-scan after forcing maplist cache reload (simulate server restart by switching gamedir & back) */
+		SetupWorld ("main", 1, 0, 1, false);
+		Cvar_Set ("sv_vote_maplist", "kpdm4");
+		mock_clients[0].has_vote_proto = true;
+		mock_clients[0].lastframe = 10;
+		SendCmd (&mock_clients[0], "\x7fp vmaps 2 0");
+		SV_Vote_Frame ();
+
+		SetupWorld (tmp_gdir, 1, 0, 1, false);
+		Cvar_Set ("sv_vote_maplist", "kpdm1 kpdm2 kpdm3");
+		mock_read_bsp_calls = 0;
+		mock_clients[0].has_vote_proto = true;
+		mock_clients[0].has_vote_mapcat = true;
+		mock_clients[0].lastframe = 10;
+		SendCmd (&mock_clients[0], "\x7fp vmaps 2 0");
+		SV_Vote_Frame ();
+		warm_reads = mock_read_bsp_calls;
+		CHECK (warm_reads == 0, "warm scan hit kpx_mapcache.csv with 0 FS_ReadBspMetaEx calls");
+
+		/* Mutate kpdm1 filesize -> invalidates ONLY kpdm1 */
+		mock_kpdm1_size = 500123u;
+		Cvar_Set ("sv_vote_maplist", "kpdm1 kpdm2 kpdm3 kpdm5"); /* triggers maplist cache refresh */
+		mock_read_bsp_calls = 0;
+		SendCmd (&mock_clients[0], "\x7fp vmaps 2 0");
+		SV_Vote_Frame ();
+		inv_reads = mock_read_bsp_calls;
+		CHECK (inv_reads == 2, "mutated kpdm1 + new kpdm5 read only 2 BSPs (kpdm2 & kpdm3 stayed cached)");
+
+		/* 17. Delta wire format, older KPX client backwards-compat, and hash-matched cache skip */
+		{
+			char all_old[4096] = "", all_new[4096] = "", all_hit[4096] = "";
+			unsigned int srv_hash = 0u;
+			int k, step;
+
+			Cvar_Set ("sv_vote_maplist", "kpdm1 kpdm2 kpdm3");
+			/* 17a. Older KPX client (has_vote_mapcat = false): bare vmaps -> full bsp\ttitle + full vmp */
+			mock_clients[0].has_vote_proto = true;
+			mock_clients[0].has_vote_mapcat = false;
+			mock_clients[0].lastframe = 10;
+			Mock_ResetCaptures ();
+			SendCmd (&mock_clients[0], "\x7fp vmaps");
+			for (step = 0; step < 6; step++)
+				SV_Vote_Frame ();
+			for (k = 0; k < cap_stufftext_count; k++)
+			{
+				strncat (all_old, cap_stufftext[k], sizeof(all_old) - strlen (all_old) - 1);
+				if (strncmp (cap_stufftext[k], "\x7fp vml0 ", 8) == 0)
+					sscanf (cap_stufftext[k] + 8, "%x", &srv_hash);
+			}
+			CHECK (srv_hash != 0u, "server emitted non-zero maplist CRC32 hash in vml0");
+			CHECK (strstr (all_old, "kpdm1\t") != NULL, "legacy KPX client receives explicit kpdm1\\ttitle in vmlb");
+			CHECK (strstr (all_old, "kpdm2\tCustom Server Title For KPDM2") != NULL, "legacy KPX client receives custom kpdm2 title");
+			CHECK (strstr (all_old, "kpdm1=") != NULL && strstr (all_old, "kpdm3=") != NULL,
+				"legacy KPX client receives full Phase-2 vmp entries for catalog maps");
+			CHECK (strstr (all_old, "\x7fp vml1") != NULL, "legacy stream terminates with vml1");
+
+			/* 17b. Updated KPX client (vmaps 2 0): omits catalog titles & skips unchanged catalog vmp entries */
+			mock_clients[0].has_vote_proto = true;
+			mock_clients[0].has_vote_mapcat = false; /* also verifies 'vmaps 2' upgrades capability */
+			mock_clients[0].lastframe = 10;
+			Mock_ResetCaptures ();
+			SendCmd (&mock_clients[0], "\x7fp vmaps 2 0");
+			for (step = 0; step < 6; step++)
+				SV_Vote_Frame ();
+			for (k = 0; k < cap_stufftext_count; k++)
+				strncat (all_new, cap_stufftext[k], sizeof(all_new) - strlen (all_new) - 1);
+			CHECK (mock_clients[0].has_vote_mapcat == true, "vmaps 2 upgraded client has_vote_mapcat");
+			CHECK (strstr (all_new, "kpdm1\t") == NULL && strstr (all_new, "kpdm1|") != NULL,
+				"delta vmlb omits redundant catalog title for kpdm1");
+			CHECK (strstr (all_new, "kpdm2\tCustom Server Title For KPDM2") != NULL,
+				"delta vmlb keeps explicit title when server title differs from catalog");
+			CHECK (strstr (all_new, "kpdm3=") == NULL,
+				"delta vmp skips unchanged catalog map kpdm3 (live_plays==0 && mtime==base_mtime)");
+			CHECK (strstr (all_new, "kpdm1=") != NULL,
+				"delta vmp transmits kpdm1 because active map recorded live play > 0");
+			CHECK (strstr (all_new, "kpdm2=") != NULL && strstr (all_new, "1712345678") != NULL,
+				"delta vmp still transmits map with non-catalog mtime");
+			CHECK (strstr (all_new, "\x7fp vml1") != NULL, "delta stream terminates with vml1");
+
+			/* 17c. Hash-matched cache skip: vmaps 2 <exact_hash> -> ONLY vmlh, zero vmlb/vmp/vml1 */
+			{
+				char cmd_hit[64];
+				snprintf (cmd_hit, sizeof(cmd_hit), "\x7fp vmaps 2 %08x", srv_hash);
+				Mock_ResetCaptures ();
+				SendCmd (&mock_clients[0], cmd_hit);
+				for (step = 0; step < 4; step++)
+					SV_Vote_Frame ();
+				for (k = 0; k < cap_stufftext_count; k++)
+					strncat (all_hit, cap_stufftext[k], sizeof(all_hit) - strlen (all_hit) - 1);
+				CHECK (strstr (all_hit, "\x7fp vmlh ") != NULL, "hash-matched vmaps 2 replies with vmlh");
+				CHECK (strstr (all_hit, "\x7fp vmlb ") == NULL && strstr (all_hit, "\x7fp vmp ") == NULL && strstr (all_hit, "\x7fp vml1") == NULL,
+					"hash-matched cache hit streams zero vmlb/vmp/vml1 batches");
+			}
+
+			/* 17d. Stale hash after live play count increments -> cache miss and fresh delta stream */
+			{
+				char cmd_stale[64], all_stale[4096] = "";
+				unsigned int new_hash = 0u;
+				strcpy (sv.name, "kpdm3");
+				SV_Vote_Reset ();
+				SV_Vote_Frame (); /* counts live play on kpdm3 and refreshes sv_vote_map_hash */
+				snprintf (cmd_stale, sizeof(cmd_stale), "\x7fp vmaps 2 %08x", srv_hash);
+				Mock_ResetCaptures ();
+				SendCmd (&mock_clients[0], cmd_stale);
+				for (step = 0; step < 6; step++)
+					SV_Vote_Frame ();
+				for (k = 0; k < cap_stufftext_count; k++)
+				{
+					strncat (all_stale, cap_stufftext[k], sizeof(all_stale) - strlen (all_stale) - 1);
+					if (strncmp (cap_stufftext[k], "\x7fp vml0 ", 8) == 0)
+						sscanf (cap_stufftext[k] + 8, "%x", &new_hash);
+				}
+				CHECK (new_hash != 0u && new_hash != srv_hash, "live play count change updates server maplist hash");
+				CHECK (strstr (all_stale, "\x7fp vmlh ") == NULL && strstr (all_stale, "\x7fp vmlb ") != NULL,
+					"stale hash triggers fresh delta stream instead of vmlh");
+				CHECK (strstr (all_stale, "kpdm3=") != NULL,
+					"newly played kpdm3 now appears in delta vmp");
+			}
+		}
+
+		remove (cache_file);
+		remove (plays_file);
+		_rmdir (tmp_gdir);
+		mock_use_catalog_meta = false;
+		mock_kpdm2_title_override = NULL;
+	}
 
 	if (dump)
 	{
