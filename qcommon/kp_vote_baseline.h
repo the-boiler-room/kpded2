@@ -1,7 +1,7 @@
 /*
  * kp_vote_baseline.h: Auto-generated, strictly read-only KPX map metadata catalog.
  * Generated from tools/data/kpx_map_catalog.csv (2856 unique maps,
- * 2491 titles, 2856 canonical timestamps, 2965 demo baseline plays).
+ * 2491 titles, 2850 canonical timestamps, 2965 demo baseline plays).
  * Sorted strictly in lowercase ASCII order for O(log N) binary search.
  * DO NOT mutate at runtime; live per-server play counts stay in <gamedir>/kpx_mapplays.dat.
  */
@@ -1227,7 +1227,7 @@ static const kp_vote_catalog_entry_t kp_vote_catalog[] = {
 	{ "jws1b", "", 3u, 0u, 937473530u },
 	{ "jws2", "", 3u, 0u, 937024760u },
 	{ "jws3", "", 3u, 0u, 937860794u },
-	{ "k9-fragg", "", 3u, 0u, 1803835736u },
+	{ "k9-fragg", "", 3u, 0u, 0u },
 	{ "k92x2", "2x the fun =) \\n:BY (K9)ICEMAN", 3u, 0u, 1002405272u },
 	{ "k9_warehouse-v2", "*FragDawg`s*WaReHoUsE*\\n  \\n  By  (k9)Creamator", 3u, 0u, 995734450u },
 	{ "k9carparkv3", "K9CarParkv3\\n By TEAMK9", 3u, 0u, 1008101918u },
@@ -1453,12 +1453,12 @@ static const kp_vote_catalog_entry_t kp_vote_catalog[] = {
 	{ "kpq2-hip1-v2", "Q1 Conversion - Hipdm1 -\\nBy {GT}TheGhost", 3u, 0u, 1717810367u },
 	{ "kpq2-holy3-v1", "Q2 Conversion By {GT}TheGhost\\n- HolyWars 3 -", 3u, 0u, 979436024u },
 	{ "kpq2-hopeless", "no hope\\nconverted to kingpin\\nBY {GT}KNIGHT", 3u, 0u, 1033232704u },
-	{ "kpq2-iraq-v1", "Q2-Iraq Attack-Converted By {GT}Freak", 3u, 0u, 1802305706u },
-	{ "kpq2-jackboot-v1", "Q2 Conversion\\n- Jackboot -\\nBy {GT}Freak", 3u, 0u, 1804203586u },
+	{ "kpq2-iraq-v1", "Q2-Iraq Attack-Converted By {GT}Freak", 3u, 0u, 0u },
+	{ "kpq2-jackboot-v1", "Q2 Conversion\\n- Jackboot -\\nBy {GT}Freak", 3u, 0u, 0u },
 	{ "kpq2-jailhouse_frag_fix", "Jailhouse Frag\\nconverted to kingpin\\n10-05-01\\nBY {GT}KNIGHT", 3u, 0u, 1008110238u },
 	{ "kpq2-jailhouse_frag_kp", "Jailhouse Frag\\nconverted to kingpin\\n10-05-01\\nBY {GT}KNIGHT", 3u, 0u, 1002306632u },
 	{ "kpq2-japgarden-v1", "- Japanese Garden -\\nBy {GT}TheGhost\\nwww.kingpinuniverse.com", 3u, 0u, 1717811844u },
-	{ "kpq2-knights-deathm1", "q2-remap-by-gt-knight", 2u, 0u, 1803948306u },
+	{ "kpq2-knights-deathm1", "q2-remap-by-gt-knight", 2u, 0u, 0u },
 	{ "kpq2-kpdm1", "kpdm1 for KPQ2\\nby hypo_v8\\n+Quake sounds\\nwww.hypo-v8.com", 3u, 0u, 1717812596u },
 	{ "kpq2-marics54", "Awakening to Danger by  Maric\\nkp'ed by Mr Damage", 3u, 0u, 1733954594u },
 	{ "kpq2-mf", "Magnum Force\\nRemake of Cujo map", 3u, 0u, 1736874154u },
@@ -2089,7 +2089,7 @@ static const kp_vote_catalog_entry_t kp_vote_catalog[] = {
 	{ "team_dmg3", "Team Big Town\\nby Mr Damage", 7u, 0u, 1404695388u },
 	{ "team_dmg4", "Urban Rage\\nby Mr Damage", 7u, 5u, 1523476142u },
 	{ "team_docks_c", "The Docks (Revised) By =LM=Propane", 7u, 0u, 971190762u },
-	{ "team_dockside_v21", "Made by Gravedigger", 7u, 0u, 1803247072u },
+	{ "team_dockside_v21", "Made by Gravedigger", 7u, 0u, 0u },
 	{ "team_doom3_b7", "Team_Doom3\\nby FREDZ\\nbased on Knox doom3 basemap\\nand fixed by Hypo", 7u, 1u, 1729208779u },
 	{ "team_doomtown_b1", "Doomtown b1\\nTotal conversion around original geometry\\nby Ed", 15u, 5u, 1743719096u },
 	{ "team_doomtown_b2", "Doomtown b2\\nby sprsnprchkn (2002)\\ntotal conversion by Ed (2025)", 7u, 1u, 1745787560u },
@@ -2138,7 +2138,7 @@ static const kp_vote_catalog_entry_t kp_vote_catalog[] = {
 	{ "team_float_2005", "", 7u, 2u, 1089680522u },
 	{ "team_floodbeta", "team_flood \\nby FREDZ", 6u, 0u, 1097978506u },
 	{ "team_fo0zball", "team foozball\\nby ab jonez", 6u, 2u, 1479767754u },
-	{ "team_fof2_beta_h", "Team Forts of Fury 2 *BETA_1*        By Jaxon", 7u, 0u, 1804012480u },
+	{ "team_fof2_beta_h", "Team Forts of Fury 2 *BETA_1*        By Jaxon", 7u, 0u, 0u },
 	{ "team_fof3_beta3", "Team Forts of Fury 3        By Jaxon", 7u, 0u, 1065241128u },
 	{ "team_fof4_fix", "Forts of Fury 4         By Jaxon", 7u, 0u, 1074211436u },
 	{ "team_fof5_beta1", "Team Forts of Fury 5     By Jaxon", 7u, 0u, 1059610188u },

@@ -141,7 +141,10 @@ int KP_Vote_ParseMapCacheLine (const char *line, char *out_bsp, int bsp_size,
 int KP_Vote_FormatMapCacheLine (const char *bsp, unsigned int filesize, unsigned int mtime,
 	int flags, const char *title, char *out_line, int out_size);
 
-/* Formats a Unix epoch timestamp into UTC "YYYY-MM-DD" (writes "" when mtime == 0). */
+/* Rejects bogus timestamps (< 1997-01-01 or > now + 24h) as 0 (unknown date). */
+unsigned int KP_Vote_SanitizeMtime (unsigned int mtime);
+
+/* Formats a Unix epoch timestamp into UTC "YYYY-MM-DD" (writes "" when mtime == 0 or invalid). */
 void KP_Vote_FormatMapDate (unsigned int mtime, char *out, int out_size);
 
 /* Applies a "\x7fp vmp bsp=plays[,mtime]|..." payload to matching maps[]. Returns number of maps updated. */

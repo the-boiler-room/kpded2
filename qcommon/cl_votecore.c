@@ -16,6 +16,7 @@ of the License, or (at your option) any later version.
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #ifndef _WIN32
 #define _snprintf snprintf
@@ -1477,8 +1478,10 @@ static int VoteMapCmpDate (const void *a, const void *b)
 {
 	const kp_vote_map_t *ma = (const kp_vote_map_t *)a;
 	const kp_vote_map_t *mb = (const kp_vote_map_t *)b;
-	if (ma->mtime != mb->mtime)
-		return (mb->mtime > ma->mtime) ? 1 : -1;
+	unsigned int ta = KP_Vote_SanitizeMtime (ma->mtime);
+	unsigned int tb = KP_Vote_SanitizeMtime (mb->mtime);
+	if (ta != tb)
+		return (tb > ta) ? 1 : -1;
 	return CmpCI (ma->bsp, mb->bsp);
 }
 
@@ -1538,7 +1541,7 @@ int KP_Vote_LookupCatalog (const char *bsp, kp_vote_catalog_info_t *out)
 				out->title      = kp_vote_catalog[mid].title;
 				out->flags      = (int)kp_vote_catalog[mid].flags;
 				out->base_plays = (int)kp_vote_catalog[mid].base_plays;
-				out->base_mtime = kp_vote_catalog[mid].base_mtime;
+				out->base_mtime = KP_Vote_SanitizeMtime (kp_vote_catalog[mid].base_mtime);
 			}
 			return 1;
 		}
@@ -1806,6 +1809,17 @@ int KP_Vote_FormatMapCacheLine (const char *bsp, unsigned int filesize, unsigned
 	return len;
 }
 
+unsigned int KP_Vote_SanitizeMtime (unsigned int mtime)
+{
+	time_t now;
+	if (mtime < 852076800u) /* before 1997-01-01 UTC */
+		return 0u;
+	now = time (NULL);
+	if (now > 915148800 && (double)mtime > (double)now + 86400.0)
+		return 0u;
+	return mtime;
+}
+
 void KP_Vote_FormatMapDate (unsigned int mtime, char *out, int out_size)
 {
 	unsigned int z, era, doe, yoe, doy, mp, d, m;
@@ -1814,6 +1828,7 @@ void KP_Vote_FormatMapDate (unsigned int mtime, char *out, int out_size)
 	if (!out || out_size <= 0)
 		return;
 	out[0] = 0;
+	mtime = KP_Vote_SanitizeMtime (mtime);
 	if (mtime == 0u)
 		return;
 
@@ -1991,7 +2006,7 @@ int KP_Vote_ApplyMapPlaysBatch (kp_vote_map_t *maps, int count, const char *payl
 					}
 					if (has_mtime)
 					{
-						maps[i].mtime = mtime_val;
+						maps[i].mtime = KP_Vote_SanitizeMtime (mtime_val);
 						touched = 1;
 					}
 					if (touched)

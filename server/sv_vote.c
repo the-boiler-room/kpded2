@@ -265,7 +265,7 @@ static qboolean SV_Vote_ReadBspMetaCached (const char *bsp, char *out_title, int
 			if (out_flags)
 				*out_flags = sv_vote_dc[idx].flags;
 			if (out_mtime)
-				*out_mtime = sv_vote_dc[idx].mtime;
+				*out_mtime = KP_Vote_SanitizeMtime (sv_vote_dc[idx].mtime);
 			return true;
 		}
 	}
@@ -305,6 +305,8 @@ static qboolean SV_Vote_ReadBspMetaCached (const char *bsp, char *out_title, int
 			sv_vote_dc_dirty = true;
 		}
 	}
+	if (out_mtime)
+		*out_mtime = KP_Vote_SanitizeMtime (*out_mtime);
 	return true;
 }
 
@@ -1700,6 +1702,8 @@ typedef enum
 	SV_VSET_CHOICES = 2
 } sv_vote_setting_kind_t;
 
+#define SV_VOTE_OPT_MAX_CHOICES 7
+
 typedef struct
 {
 	const char				*cvar;
@@ -1709,20 +1713,20 @@ typedef struct
 	const char				*unit;
 	int						allow_zero;
 	int						choice_count;
-	const char				*choice_labels[5];
-	const char				*choice_vals[5];
+	const char				*choice_labels[SV_VOTE_OPT_MAX_CHOICES];
+	const char				*choice_vals[SV_VOTE_OPT_MAX_CHOICES];
 	int						mode_mask;
 } sv_vote_setting_t;
 
 /* Mirrors cl_vote.c s_vote_settings[] so non-KPX text menu & KPX F4 menu stay 100% synced */
 static const sv_vote_setting_t s_sv_vote_settings[] = {
 	/* Match limits & physics */
-	{ "map_timelimit",         "Map Time Limit",    SV_VSET_NUMERIC, "30",  "m", 1, 5, { "Unlimited (0)", "15 min", "20 min", "30 min", "45 min" },    { "0", "15", "20", "30", "45" },       SV_VMODE_CRASH },
-	{ "timelimit",             "Round Time Limit",  SV_VSET_NUMERIC, "4",   "m", 1, 5, { "Unlimited (0)", "2 min", "3 min", "4 min", "5 min" },       { "0", "2", "3", "4", "5" },           SV_VMODE_CRASH },
-	{ "timelimit",             "Time Limit",        SV_VSET_NUMERIC, "20",  "m", 1, 5, { "Unlimited (0)", "10 min", "15 min", "20 min", "30 min" },    { "0", "10", "15", "20", "30" },       SV_VMODE_NONCRASH },
-	{ "cashlimit",             "Cash Limit",        SV_VSET_NUMERIC, "0",   "$", 1, 5, { "Unlimited (0)", "$2000", "$4000", "$6000", "$10000" },      { "0", "2000", "4000", "6000", "10000" }, SV_VMODE_BM },
-	{ "fraglimit",             "Frag Limit",        SV_VSET_NUMERIC, "0",   "",  1, 5, { "Unlimited (0)", "25 Frags", "50 Frags", "75 Frags", "100 Frags" }, { "0", "25", "50", "75", "100" }, SV_VMODE_DM | SV_VMODE_TDM },
-	{ "sv_gravity",            "Gravity",           SV_VSET_NUMERIC, "800", "",  0, 5, { "200 (Low)", "400", "600", "800 (Default)", "1000" },        { "200", "400", "600", "800", "1000" }, SV_VMODE_ALL },
+	{ "map_timelimit",         "Map Time Limit",    SV_VSET_NUMERIC, "30",  "m", 1, 5, { "Unlimited (0)", "15 min", "20 min", "30 min", "45 min" },                    { "0", "15", "20", "30", "45" },               SV_VMODE_CRASH },
+	{ "timelimit",             "Round Time Limit",  SV_VSET_NUMERIC, "4",   "m", 1, 5, { "Unlimited (0)", "2 min", "3 min", "4 min", "5 min" },                       { "0", "2", "3", "4", "5" },                   SV_VMODE_CRASH },
+	{ "timelimit",             "Time Limit",        SV_VSET_NUMERIC, "20",  "m", 1, 7, { "Unlimited (0)", "5 min", "7 min", "10 min", "15 min", "20 min", "30 min" }, { "0", "5", "7", "10", "15", "20", "30" },     SV_VMODE_NONCRASH },
+	{ "cashlimit",             "Cash Limit",        SV_VSET_NUMERIC, "0",   "$", 1, 6, { "Unlimited (0)", "$1000", "$2000", "$3000", "$4000", "$5000" },              { "0", "1000", "2000", "3000", "4000", "5000" }, SV_VMODE_BM },
+	{ "fraglimit",             "Frag Limit",        SV_VSET_NUMERIC, "0",   "",  1, 5, { "Unlimited (0)", "25 Frags", "50 Frags", "75 Frags", "100 Frags" },          { "0", "25", "50", "75", "100" },              SV_VMODE_DM | SV_VMODE_TDM },
+	{ "sv_gravity",            "Gravity",           SV_VSET_NUMERIC, "800", "",  0, 5, { "200 (Low)", "400", "600", "800 (Default)", "1000" },                        { "200", "400", "600", "800", "1000" },        SV_VMODE_ALL },
 	/* Core team & movement options */
 	{ "sv_auto_balance",       "Auto-Balance",      SV_VSET_CHOICES, "1",   "",  1, 3, { "Off", "Per Map", "Per Round", NULL, NULL },                 { "0", "1", "2", NULL, NULL },         SV_VMODE_TEAM },
 	{ "sv_reload_cancel",      "Reload Cancel",     SV_VSET_TOGGLE,  "1",   "",  1, 0, { NULL }, { NULL }, SV_VMODE_ALL },
@@ -1765,12 +1769,12 @@ static const sv_vote_setting_t s_sv_vote_settings[] = {
 	{ "sv_activate_range",     "Short Activate",    SV_VSET_TOGGLE,  "1",   "",  1, 0, { NULL }, { NULL }, SV_VMODE_NONCRASH },
 	{ "sv_item_timers",        "Item Timers",       SV_VSET_TOGGLE,  "1",   "",  1, 0, { NULL }, { NULL }, SV_VMODE_NONCRASH },
 	{ "sv_respawn_time",       "Respawn Delay",     SV_VSET_NUMERIC, "1",   "s", 1, 5, { "Instant (0s)", "1s (Default)", "2s", "3s", "5s" },          { "0", "1", "2", "3", "5" },           SV_VMODE_NONCRASH },
-	{ "sv_respawn_armor",      "Armor Respawn",     SV_VSET_CHOICES, "-1",  "",  0, 4, { "Stock", "15s", "30s", "45s", NULL },                        { "-1", "15", "30", "45", NULL },      SV_VMODE_NONCRASH },
-	{ "sv_respawn_health",     "Health Respawn",    SV_VSET_CHOICES, "-1",  "",  0, 4, { "Stock", "15s", "30s", "45s", NULL },                        { "-1", "15", "30", "45", NULL },      SV_VMODE_NONCRASH },
-	{ "sv_respawn_mods",       "Mods Respawn",      SV_VSET_CHOICES, "-1",  "",  0, 4, { "Stock", "15s", "30s", "45s", NULL },                        { "-1", "15", "30", "45", NULL },      SV_VMODE_NONCRASH },
-	{ "sv_respawn_weapons",    "Weapon Respawn",    SV_VSET_CHOICES, "-1",  "",  0, 4, { "Stock", "15s", "30s", "45s", NULL },                        { "-1", "15", "30", "45", NULL },      SV_VMODE_NONCRASH },
-	{ "sv_respawn_ammo",       "Ammo Respawn",      SV_VSET_CHOICES, "-1",  "",  0, 4, { "Stock", "15s", "30s", "45s", NULL },                        { "-1", "15", "30", "45", NULL },      SV_VMODE_NONCRASH },
-	{ "sv_respawn_powerups",   "Powerup Respawn",   SV_VSET_CHOICES, "-1",  "",  0, 4, { "Stock", "15s", "30s", "45s", NULL },                        { "-1", "15", "30", "45", NULL },      SV_VMODE_NONCRASH },
+	{ "sv_respawn_armor",      "Armor Respawn",     SV_VSET_CHOICES, "-1",  "",  0, 4, { "Stock (45s)", "15s", "30s", "60s", NULL },                      { "-1", "15", "30", "60", NULL },      SV_VMODE_NONCRASH },
+	{ "sv_respawn_health",     "Health Respawn",    SV_VSET_CHOICES, "-1",  "",  0, 4, { "Stock (30/20s)", "15s", "30s", "45s", NULL },                   { "-1", "15", "30", "45", NULL },      SV_VMODE_NONCRASH },
+	{ "sv_respawn_mods",       "Mods Respawn",      SV_VSET_CHOICES, "-1",  "",  0, 4, { "Stock (30s)", "15s", "45s", "60s", NULL },                      { "-1", "15", "45", "60", NULL },      SV_VMODE_NONCRASH },
+	{ "sv_respawn_weapons",    "Weapon Respawn",    SV_VSET_CHOICES, "-1",  "",  0, 4, { "Stock (30s)", "15s", "45s", "60s", NULL },                      { "-1", "15", "45", "60", NULL },      SV_VMODE_NONCRASH },
+	{ "sv_respawn_ammo",       "Ammo Respawn",      SV_VSET_CHOICES, "-1",  "",  0, 4, { "Stock (30s)", "15s", "45s", "60s", NULL },                      { "-1", "15", "45", "60", NULL },      SV_VMODE_NONCRASH },
+	{ "sv_respawn_powerups",   "Powerup Respawn",   SV_VSET_CHOICES, "-1",  "",  0, 4, { "Stock (60/180s)", "15s", "30s", "45s", NULL },                  { "-1", "15", "30", "45", NULL },      SV_VMODE_NONCRASH },
 	{ "sv_killer_armor",       "Show Killer Armor", SV_VSET_TOGGLE,  "1",   "",  1, 0, { NULL }, { NULL }, SV_VMODE_ALL },
 	{ "sv_killer_health",      "Show Killer HP",    SV_VSET_TOGGLE,  "1",   "",  1, 0, { NULL }, { NULL }, SV_VMODE_ALL },
 	{ "sv_fall_impact",        "Velocity Fall Dmg", SV_VSET_TOGGLE,  "1",   "",  1, 0, { NULL }, { NULL }, SV_VMODE_NONCRASH },
@@ -2555,7 +2559,7 @@ static void SV_Vote_TextMenuBuildPage (client_t *cl, sv_vote_tmenu_t *tm, char *
 			line[38] = 0;
 		SV_Vote_AppendLine (out, out_sz, &len, line);
 
-		for (i = 0; i < s->choice_count && i < SV_VOTE_TMENU_ITEMS_PER_PAGE; i++)
+		for (i = 0; i < s->choice_count && i < SV_VOTE_OPT_MAX_CHOICES; i++)
 		{
 			qboolean is_cur = false;
 			if (s->kind == SV_VSET_CHOICES)
@@ -3170,7 +3174,7 @@ static qboolean SV_Vote_TextMenuHandleCmd (client_t *cl)
 			SV_Vote_TextMenuRender (cl, tm, true);
 			return true;
 		}
-		if (tm->opt_index >= 0 && tm->opt_index < NUM_SV_VOTE_SETTINGS && key >= 1 && key <= SV_VOTE_TMENU_ITEMS_PER_PAGE)
+		if (tm->opt_index >= 0 && tm->opt_index < NUM_SV_VOTE_SETTINGS && key >= 1 && key <= SV_VOTE_OPT_MAX_CHOICES)
 		{
 			const sv_vote_setting_t *s = &s_sv_vote_settings[tm->opt_index];
 			if (key <= s->choice_count && s->choice_vals[key - 1])

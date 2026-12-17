@@ -877,10 +877,26 @@ int main (int argc, char **argv)
 	if (dump)
 		printf ("--- SAMPLE NUMERIC PRESETS (Cash Limit) ---\n%s\n", cap_centerprint[0]);
 	AssertCenterprintGeometry (cap_centerprint[0], "Cash Limit presets");
-	CHECK (strstr (cap_centerprint[0], "3. $4000") != NULL, "Cash Limit preset $4000");
+	CHECK (strstr (cap_centerprint[0], "2. $1000") != NULL, "Cash Limit preset $1000");
+	CHECK (strstr (cap_centerprint[0], "3. $2000") != NULL, "Cash Limit preset $2000");
+	CHECK (strstr (cap_centerprint[0], "4. $3000") != NULL, "Cash Limit preset $3000");
+	CHECK (strstr (cap_centerprint[0], "5. $4000") != NULL, "Cash Limit preset $4000");
+	CHECK (strstr (cap_centerprint[0], "6. $5000") != NULL, "Cash Limit preset $5000");
 	CHECK (strstr (cap_centerprint[0], "Custom: voteset cashlimit <n>") != NULL, "Custom console hint shown");
 	Mock_ResetCaptures ();
-	SendCmd (&mock_clients[0], "3"); /* Calls cashlimit=4000 vote */
+	SendCmd (&mock_clients[0], "8"); /* Back to Server Options p1 to test Time Limit 5m/7m presets */
+	AssertCenterprintGeometry (cap_centerprint[0], "Bagman Server Options back from Cash Limit");
+	Mock_ResetCaptures ();
+	SendCmd (&mock_clients[0], "1"); /* Open Time Limit numeric preset picker */
+	AssertCenterprintGeometry (cap_centerprint[0], "Time Limit presets (7 options)");
+	CHECK (strstr (cap_centerprint[0], "2. 5 min") != NULL, "Time Limit preset 5 min");
+	CHECK (strstr (cap_centerprint[0], "3. 7 min") != NULL, "Time Limit preset 7 min");
+	CHECK (strstr (cap_centerprint[0], "7. 30 min") != NULL, "Time Limit preset 30 min on key 7");
+	Mock_ResetCaptures ();
+	SendCmd (&mock_clients[0], "8"); /* Back to Server Options p1 */
+	SendCmd (&mock_clients[0], "2"); /* Re-open Cash Limit presets */
+	Mock_ResetCaptures ();
+	SendCmd (&mock_clients[0], "5"); /* Calls cashlimit=4000 vote */
 	CHECK (strstr (cap_client_print, "Set cashlimit = 4000") != NULL, "Numeric preset called cashlimit=4000 vote");
 
 	/* Player1 opens TVM_ACTIVE_VOTE; Player1 votes NO -> fails -> menu closes cleanly */
@@ -984,6 +1000,28 @@ int main (int argc, char **argv)
 		SV_Vote_Frame ();
 		inv_reads = mock_read_bsp_calls;
 		CHECK (inv_reads == 2, "mutated kpdm1 + new kpdm5 read only 2 BSPs (kpdm2 & kpdm3 stayed cached)");
+
+		/* Future BSP mtime (e.g. 2027-03-02) is sanitized to 0 on output without breaking disk cache hits */
+		{
+			char fut_buf[2048] = "";
+			int fi, j;
+			mock_kpdm2_mtime = 1804012480u;
+			Cvar_Set ("sv_vote_maplist", "kpdm1 kpdm2");
+			Mock_ResetCaptures ();
+			SendCmd (&mock_clients[0], "\x7fp vmaps 2 0");
+			for (fi = 0; fi < 6; fi++)
+			{
+				SV_Vote_Frame ();
+				for (j = 0; j < cap_stufftext_count; j++)
+					strncat (fut_buf, cap_stufftext[j], sizeof(fut_buf) - strlen (fut_buf) - 1);
+				cap_stufftext_count = 0;
+			}
+			CHECK (strstr (fut_buf, "1804012480") == NULL, "server never transmits bogus future 2027 mtime");
+			mock_kpdm2_mtime = 1712345678u;
+			Cvar_Set ("sv_vote_maplist", "kpdm1 kpdm2 kpdm3 kpdm5");
+			SendCmd (&mock_clients[0], "\x7fp vmaps 2 0");
+			SV_Vote_Frame ();
+		}
 
 		/* 17. Delta wire format, older KPX client backwards-compat, and hash-matched cache skip */
 		{
