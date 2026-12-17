@@ -20,5 +20,6 @@ void SV_Vote_ClientDrop (client_t *cl);
 qboolean SV_Vote_HandlePatchCmd (client_t *cl);
 qboolean SV_Vote_HandleClientCmd (client_t *cl);
 qboolean SV_Vote_TextMenuActive (const client_t *cl);
+qboolean SV_Vote_PendingEmptyReset (void);
 
 #endif /* SV_VOTE_H */

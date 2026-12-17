@@ -1946,7 +1946,7 @@ void SV_BuildClientFrame (client_t *client)
 		AntiLag_Start(EDICT_NUM(clent->client->clientNum + 1), true);
 
 	{
-		qboolean is_crash_srv = (Q_stricmp (Cvar_VariableString ("game"), "crash") == 0) ? true : false;
+		qboolean is_crash_srv = (Q_strncasecmp (Cvar_VariableString ("game"), "crash", 5) == 0) ? true : false;
 		qboolean team_outline_pvs = is_crash_srv
 			? (Cvar_VariableValue ("crash_team_outline") != 0.0f)
 			: (Cvar_VariableValue ("sv_team_outline") != 0.0f);

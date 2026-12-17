@@ -326,6 +326,7 @@ static qboolean			sv_vote_map_counted = false;
 /* Empty-server option reset: snapshot server.cfg / startup defaults for all voteable cvars
  * and automatically restore them once all human players have disconnected (bots ignored). */
 #define SV_VOTE_MAX_OPT_DEFAULTS	256
+#define SV_VOTE_RECONNECT_GRACE_MS	20000
 typedef struct
 {
 	char	name[64];
@@ -336,11 +337,14 @@ static sv_vote_opt_default_t	sv_vote_opt_defaults[SV_VOTE_MAX_OPT_DEFAULTS];
 static int						sv_vote_opt_default_count = 0;
 static qboolean					sv_vote_opt_defaults_captured = false;
 static char						sv_vote_opt_defaults_gamedir[MAX_OSPATH];
-static client_t					*sv_vote_opt_defaults_clients = NULL;
 static qboolean					sv_vote_had_humans = false;
+static qboolean					sv_vote_reconnect_grace = false;
+static qboolean					sv_vote_reconnect_grace_started = false;
+static int						sv_vote_reconnect_grace_start_ms = 0;
 
 static qboolean SV_Vote_IsBotClient (const client_t *cl);
 static int SV_Vote_CountHumans (const client_t *exclude_cl);
+static qboolean SV_Vote_HasSpawnedHuman (const client_t *exclude_cl);
 static void SV_Vote_ClearOptionDefaults (void);
 static void SV_Vote_EnsureDefaultsCaptured (void);
 static void SV_Vote_RecordPreVoteDefault (const char *name);
@@ -1321,8 +1325,7 @@ static void SV_Vote_BuildVoters (kp_vote_voter_t *voters, int max_ci)
 	for (i = 0; i < max_ci; i++)
 	{
 		client_t *cl = &svs.clients[i];
-		if ((cl->state == cs_spawned || cl->state == cs_connected)
-			&& (cl->name[0] & 0x7f) != '+')
+		if (cl->state >= cs_connected && !SV_Vote_IsBotClient (cl))
 		{
 			voters[i].connected = 1;
 			voters[i].is_spec = SV_Vote_IsSpectator (cl);
@@ -3450,13 +3453,38 @@ static int SV_Vote_CountHumans (const client_t *exclude_cl)
 		const client_t *cl = &svs.clients[i];
 		if (cl == exclude_cl)
 			continue;
-		if (cl->state != cs_connected && cl->state != cs_spawned)
+		/* Include cs_connected, cs_spawning (kpded2 map-change/download state), and cs_spawned. */
+		if (cl->state < cs_connected)
 			continue;
 		if (SV_Vote_IsBotClient (cl))
 			continue;
 		humans++;
 	}
 	return humans;
+}
+
+static qboolean SV_Vote_HasSpawnedHuman (const client_t *exclude_cl)
+{
+	int i, max_ci;
+
+	if (!svs.clients || !maxclients)
+		return false;
+	max_ci = maxclients->intvalue;
+	if (max_ci > KP_VOTE_MAX_VOTERS)
+		max_ci = KP_VOTE_MAX_VOTERS;
+
+	for (i = 0; i < max_ci; i++)
+	{
+		const client_t *cl = &svs.clients[i];
+		if (cl == exclude_cl)
+			continue;
+		if (cl->state != cs_spawned)
+			continue;
+		if (SV_Vote_IsBotClient (cl))
+			continue;
+		return true;
+	}
+	return false;
 }
 
 static qboolean SV_Vote_IsTrackableOptionCvar (const cvar_t *cv)
@@ -3510,8 +3538,10 @@ static void SV_Vote_ClearOptionDefaults (void)
 	sv_vote_opt_default_count = 0;
 	sv_vote_opt_defaults_captured = false;
 	sv_vote_opt_defaults_gamedir[0] = 0;
-	sv_vote_opt_defaults_clients = NULL;
 	sv_vote_had_humans = false;
+	sv_vote_reconnect_grace = false;
+	sv_vote_reconnect_grace_started = false;
+	sv_vote_reconnect_grace_start_ms = 0;
 }
 
 static void SV_Vote_EnsureDefaultsCaptured (void)
@@ -3528,15 +3558,15 @@ static void SV_Vote_EnsureDefaultsCaptured (void)
 
 	if (sv_vote_opt_defaults_captured)
 	{
-		if (strcmp (sv_vote_opt_defaults_gamedir, gdir) == 0
-			&& sv_vote_opt_defaults_clients == svs.clients)
+		/* Keep original server.cfg defaults across same-gamedir map changes and
+		 * latched-cvar Game DLL reloads (SV_InitGame reallocates svs.clients). */
+		if (strcmp (sv_vote_opt_defaults_gamedir, gdir) == 0)
 			return;
 		SV_Vote_ClearOptionDefaults ();
 	}
 
 	sv_vote_opt_defaults_captured = true;
 	VoteStrCpy (sv_vote_opt_defaults_gamedir, gdir, sizeof(sv_vote_opt_defaults_gamedir));
-	sv_vote_opt_defaults_clients = svs.clients;
 
 	for (cv = cvar_vars; cv; cv = cv->next)
 	{
@@ -3609,12 +3639,42 @@ static void SV_Vote_CheckEmptyReset (const client_t *exclude_cl)
 	if (humans > 0)
 	{
 		sv_vote_had_humans = true;
+		if (sv_vote_reconnect_grace && SV_Vote_HasSpawnedHuman (exclude_cl))
+		{
+			sv_vote_reconnect_grace = false;
+			sv_vote_reconnect_grace_started = false;
+		}
+		return;
 	}
-	else if (sv_vote_had_humans)
+
+	if (!sv_vote_had_humans)
+		return;
+
+	/* Post-map-change / reconnect grace window: never treat transient reconnect states
+	 * (SV_SpawnServer, latched-cvar SV_InitGame reload, or PAK-download reconnect) as
+	 * an empty server until SV_VOTE_RECONNECT_GRACE_MS has elapsed with 0 humans. */
+	if (sv_vote_reconnect_grace)
 	{
-		sv_vote_had_humans = false;
-		SV_Vote_RestoreOptionDefaults ();
+		int now = Sys_Milliseconds ();
+		if (!sv_vote_reconnect_grace_started)
+		{
+			sv_vote_reconnect_grace_started = true;
+			sv_vote_reconnect_grace_start_ms = now;
+			return;
+		}
+		if ((now - sv_vote_reconnect_grace_start_ms) < SV_VOTE_RECONNECT_GRACE_MS)
+			return;
+		sv_vote_reconnect_grace = false;
+		sv_vote_reconnect_grace_started = false;
 	}
+
+	sv_vote_had_humans = false;
+	SV_Vote_RestoreOptionDefaults ();
+}
+
+qboolean SV_Vote_PendingEmptyReset (void)
+{
+	return (sv_vote_had_humans && sv_vote_reconnect_grace) ? true : false;
 }
 
 void SV_Vote_Init (void)
@@ -3635,6 +3695,14 @@ void SV_Vote_Reset (void)
 	sv_vote_map_counted = false;
 	if (sv_vote_scan_active)
 		SV_Vote_AbortScan ();
+	/* Arm a reconnect grace window on map change / game-DLL reload whenever humans were
+	 * active so voted server options persist across level transitions. */
+	if (sv_vote_had_humans)
+	{
+		sv_vote_reconnect_grace = true;
+		sv_vote_reconnect_grace_started = false;
+		sv_vote_reconnect_grace_start_ms = 0;
+	}
 }
 
 void SV_Vote_ClientBegin (client_t *cl)
@@ -3647,7 +3715,11 @@ void SV_Vote_ClientBegin (client_t *cl)
 	SV_Vote_TextMenuClearSlot (cl);
 	SV_Vote_EnsureDefaultsCaptured ();
 	if (!SV_Vote_IsBotClient (cl))
+	{
 		sv_vote_had_humans = true;
+		sv_vote_reconnect_grace = false;
+		sv_vote_reconnect_grace_started = false;
+	}
 	if (!cl->has_vote_proto)
 		return;
 
@@ -3674,6 +3746,14 @@ void SV_Vote_ClientDrop (client_t *cl)
 	slot = (int)(cl - svs.clients);
 	if (slot >= 0 && slot < KP_VOTE_MAX_VOTERS)
 		sv_vote.choices[slot] = KP_VOTE_NONE;
+
+	/* kpded2 sets ping == -2 in ClientLoadNewPAK right before dropping to reconnect for a PAK. */
+	if (cl->edict && cl->edict->client && cl->edict->client->ping == -2 && sv_vote_had_humans)
+	{
+		sv_vote_reconnect_grace = true;
+		sv_vote_reconnect_grace_started = false;
+		sv_vote_reconnect_grace_start_ms = 0;
+	}
 
 	if (sv_vote.active)
 		SV_Vote_Evaluate ();
@@ -3762,8 +3842,8 @@ void SV_Vote_Frame (void)
 		int act = 0, spec = 0;
 		for (i = 0; i < max_ci; i++)
 		{
-			if ((svs.clients[i].state == cs_spawned || svs.clients[i].state == cs_connected)
-				&& (svs.clients[i].name[0] & 0x7f) != '+')
+			if (svs.clients[i].state >= cs_connected
+				&& !SV_Vote_IsBotClient (&svs.clients[i]))
 			{
 				if (SV_Vote_IsSpectator (&svs.clients[i]))
 					spec++;

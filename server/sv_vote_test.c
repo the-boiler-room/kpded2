@@ -34,6 +34,7 @@ client_t		*sv_client = NULL;
 edict_t			*sv_player = NULL;
 
 static client_t			mock_clients[32];
+static client_t			mock_clients_alt[32];
 static edict_t			mock_edicts[33];
 static struct gclient_s	mock_gclients[32];
 static game_export_t	mock_ge;
@@ -1218,12 +1219,18 @@ int main (int argc, char **argv)
 		CHECK (strcmp (Cvar_VariableString ("sv_gravity"), "400") == 0, "sv_gravity stays 400 while spectator connected");
 		CHECK (strcmp (Cvar_VariableString ("crash_sniper_hs"), "1") == 0, "crash_sniper_hs stays 1 while spectator connected");
 
-		/* 18d. Map transition (SV_Vote_Reset) keeps captured defaults & active human tracking */
+		/* 18d. Map transition (SV_Vote_Reset) keeps captured defaults & active human tracking
+		 * across cs_connected -> cs_spawning (kpded2 download/new state) -> cs_spawned! */
 		mock_clients[1].state = cs_connected;
 		SV_Vote_Reset ();
+		svs.realtime = 0; /* matches SV_SpawnServer clearing svs.realtime */
 		SV_Vote_Frame ();
 		CHECK (strcmp (Cvar_VariableString ("timelimit"), "30") == 0, "map transition with cs_connected human does not reset");
+		mock_clients[1].state = cs_spawning;
+		SV_Vote_Frame ();
+		CHECK (strcmp (Cvar_VariableString ("timelimit"), "30") == 0, "map transition with cs_spawning human does not reset");
 		mock_clients[1].state = cs_spawned;
+		SV_Vote_ClientBegin (&mock_clients[1]);
 
 		/* 18e. Spectator disconnects while BOTH bots remain connected -> ALL options reset to server.cfg defaults! */
 		Mock_ResetCaptures ();
@@ -1261,16 +1268,28 @@ int main (int argc, char **argv)
 			"reconnecting human sees restored Sniper 1-Shot HS [OFF]");
 		SendCmd (&mock_clients[0], "0");
 
-		/* 18h. Disconnect during map transition without ClientDrop -> SV_Vote_Frame detects 0 humans and restores */
+		/* 18h. Disconnect during map transition without ClientDrop -> persists during 20s grace,
+		 * then SV_Vote_Frame restores cleanly once reconnect grace expires */
 		CHECK (SendCmd (&mock_clients[0], "voteset cashlimit 5000") == true, "human votes cashlimit 5000");
 		CHECK (strcmp (Cvar_VariableString ("cashlimit"), "5000") == 0, "cashlimit changed to 5000");
 		SV_Vote_Reset ();
+		svs.realtime = 0;
 		mock_clients[0].state = cs_free;
 		mock_clients[0].name[0] = 0;
 		Mock_ResetCaptures ();
 		SV_Vote_Frame ();
+		CHECK (strcmp (Cvar_VariableString ("cashlimit"), "5000") == 0,
+			"cashlimit persists at start of post-map-change reconnect grace");
+		CHECK (SV_Vote_PendingEmptyReset () == true, "pending empty reset active during reconnect grace");
+		mock_now_ms += 19900;
+		SV_Vote_Frame ();
+		CHECK (strcmp (Cvar_VariableString ("cashlimit"), "5000") == 0,
+			"cashlimit still persists at 19.9s (inside 20s reconnect grace)");
+		mock_now_ms += 200;
+		SV_Vote_Frame ();
 		CHECK (strcmp (Cvar_VariableString ("cashlimit"), "3000") == 0,
-			"cashlimit restored to 3000 after silent drop across map transition");
+			"cashlimit restored to 3000 after reconnect grace expires");
+		CHECK (SV_Vote_PendingEmptyReset () == false, "pending empty reset cleared after restore");
 		CHECK (strstr (cap_com_printf, "restored 1 voteable option") != NULL,
 			"exact count (1) restored after map-transition drop");
 
@@ -1291,6 +1310,187 @@ int main (int argc, char **argv)
 			"fraglimit restored to 30 when ClientDrop is called before cs_zombie (engine order)");
 		CHECK (strstr (cap_com_printf, "restored 1 voteable option") != NULL,
 			"pre-zombie ClientDrop restores immediately and logs once");
+	}
+
+	/* 19. Server option vote persistence across map changes (KPX Beta 12 Item 7) */
+	{
+		int m;
+
+		/* 19a. Crash mode: Joyeuse & SaintRat vote jb_crash_bot_vip = 1 + crash_team_outline = 1
+		 * on vip_no_mercy, then level changes to vip_imswat2 (clients cs_connected -> cs_spawning -> cs_spawned) */
+		SetupWorld ("crash", 1, 4, 0, true);
+		Cvar_Get ("jb_crash_bot_vip", "0", 0);
+		Cvar_Get ("crash_team_outline", "0", 0);
+		Cvar_Get ("crash_sniper_hs", "0", 0);
+		Cvar_Get ("dm_realmode", "0", CVAR_LATCH);
+		strcpy (sv.name, "vip_no_mercy");
+		/* Bots active */
+		mock_clients[8].state = cs_spawned;
+		strcpy (mock_clients[8].name, "+willdeharp");
+		mock_clients[9].state = cs_spawned;
+		strcpy (mock_clients[9].name, "+Rossi");
+		SV_Vote_Frame (); /* capture server.cfg defaults with 0 humans */
+
+		/* Two humans join */
+		mock_clients[0].state = cs_spawned;
+		strcpy (mock_clients[0].name, "Joyeuse");
+		mock_clients[0].edict = &mock_edicts[1];
+		mock_clients[0].edict->client = &mock_gclients[0];
+		SV_Vote_ClientBegin (&mock_clients[0]);
+		mock_clients[1].state = cs_spawned;
+		strcpy (mock_clients[1].name, "SaintRat");
+		mock_clients[1].edict = &mock_edicts[2];
+		mock_clients[1].edict->client = &mock_gclients[1];
+		SV_Vote_ClientBegin (&mock_clients[1]);
+
+		/* Vote jb_crash_bot_vip = 1 (2 Yes, 0 No) and crash_team_outline = 1 (2 Yes, 0 No) */
+		CHECK (SendCmd (&mock_clients[0], "voteset jb_crash_bot_vip 1") == true, "Joyeuse calls jb_crash_bot_vip = 1");
+		CHECK (SendCmd (&mock_clients[1], "yes") == true, "SaintRat votes yes for jb_crash_bot_vip");
+		CHECK (Cvar_IntValue ("jb_crash_bot_vip") == 1, "jb_crash_bot_vip set to 1 by vote");
+		CHECK (SendCmd (&mock_clients[0], "voteset crash_team_outline 1") == true, "Joyeuse calls crash_team_outline = 1");
+		CHECK (SendCmd (&mock_clients[1], "yes") == true, "SaintRat votes yes for crash_team_outline");
+		CHECK (Cvar_IntValue ("crash_team_outline") == 1, "crash_team_outline set to 1 by vote");
+
+		/* Exact vip_no_mercy -> vip_imswat2 transition: SV_Map sets cs_connected, SV_SpawnServer resets & zeroes realtime,
+		 * SV_New_f transitions BOTH humans to cs_spawning (downloading env/londonwinrefl.tga) before SV_Vote_Frame! */
+		Mock_ResetCaptures ();
+		mock_clients[0].state = cs_connected;
+		mock_clients[1].state = cs_connected;
+		sv.state = ss_loading;
+		SV_Vote_Reset ();
+		strcpy (sv.name, "vip_imswat2");
+		svs.realtime = 0;
+		sv.state = ss_game;
+		SV_Vote_Frame ();
+		/* Both humans receive reconnect -> send new -> enter cs_spawning (previously caused humans==0 reset!) */
+		mock_clients[0].state = cs_spawning;
+		mock_clients[1].state = cs_spawning;
+		mock_now_ms += 25000; /* even a slow 25s map download in cs_spawning MUST NOT reset */
+		SV_Vote_Frame ();
+		CHECK (Cvar_IntValue ("jb_crash_bot_vip") == 1,
+			"jb_crash_bot_vip PERSISTS across vip_no_mercy -> vip_imswat2 cs_spawning transition");
+		CHECK (Cvar_IntValue ("crash_team_outline") == 1,
+			"crash_team_outline PERSISTS across vip_no_mercy -> vip_imswat2 cs_spawning transition");
+		CHECK (strstr (cap_com_printf, "restored") == NULL,
+			"zero false empty-server reset log during cs_spawning map change");
+		/* Humans finish spawning on vip_imswat2 */
+		mock_clients[0].state = cs_spawned;
+		SV_Vote_ClientBegin (&mock_clients[0]);
+		mock_clients[1].state = cs_spawned;
+		SV_Vote_ClientBegin (&mock_clients[1]);
+		CHECK (Cvar_IntValue ("jb_crash_bot_vip") == 1, "jb_crash_bot_vip still 1 after spawning on vip_imswat2");
+		CHECK (Cvar_IntValue ("crash_team_outline") == 1, "crash_team_outline still 1 after spawning on vip_imswat2");
+
+		/* 19b. Active vote counts cs_spawning human in voter tally (cannot silently pass 1-of-2 as 1-of-1) */
+		mock_clients[1].state = cs_spawning;
+		Mock_ResetCaptures ();
+		CHECK (SendCmd (&mock_clients[0], "voteset crash_sniper_hs 1") == true, "vote called while 2nd human is cs_spawning");
+		CHECK (Cvar_IntValue ("crash_sniper_hs") == 0, "cs_spawning human counted in tally (1/2 Yes does not prematurely pass)");
+		mock_clients[1].state = cs_spawned;
+		SendCmd (&mock_clients[1], "no"); /* cleanly end vote */
+
+		/* 19c. Human stays across 3 consecutive map changes (including brief full disconnect/reconnect
+		 * & SV_InitGame svs.clients reallocation) -> options PERSIST across all 3! */
+		for (m = 1; m <= 3; m++)
+		{
+			Mock_ResetCaptures ();
+			sv.state = ss_loading;
+			SV_Vote_Reset ();
+			Com_sprintf (sv.name, sizeof(sv.name), "vip_map_%d", m);
+			svs.realtime = 0;
+			sv.state = ss_game;
+
+			if (m == 2)
+			{
+				/* Simulate latched-cvar SV_InitGame Game DLL reload: new svs.clients buffer, all slots cs_free for 3s */
+				memset (mock_clients_alt, 0, sizeof(mock_clients_alt));
+				svs.clients = mock_clients_alt;
+				SV_Vote_Frame ();
+				mock_now_ms += 3000;
+				SV_Vote_Frame ();
+				CHECK (Cvar_IntValue ("jb_crash_bot_vip") == 1,
+					"jb_crash_bot_vip persists across SV_InitGame svs.clients reallocation during reconnect");
+				CHECK (Cvar_IntValue ("crash_team_outline") == 1,
+					"crash_team_outline persists across SV_InitGame svs.clients reallocation during reconnect");
+				/* Restore mock_clients pointer & humans reconnect */
+				svs.clients = mock_clients;
+				mock_clients[0].state = cs_connected;
+				mock_clients[1].state = cs_connected;
+				SV_Vote_Frame ();
+			}
+			else
+			{
+				mock_clients[0].state = cs_connected;
+				mock_clients[1].state = cs_connected;
+				SV_Vote_Frame ();
+				mock_clients[0].state = cs_spawning;
+				mock_clients[1].state = cs_spawning;
+				mock_now_ms += 1500;
+				SV_Vote_Frame ();
+			}
+
+			mock_clients[0].state = cs_spawned;
+			SV_Vote_ClientBegin (&mock_clients[0]);
+			mock_clients[1].state = cs_spawned;
+			SV_Vote_ClientBegin (&mock_clients[1]);
+			CHECK (Cvar_IntValue ("jb_crash_bot_vip") == 1, "jb_crash_bot_vip persists across 3 consecutive map changes");
+			CHECK (Cvar_IntValue ("crash_team_outline") == 1, "crash_team_outline persists across 3 consecutive map changes");
+			CHECK (strstr (cap_com_printf, "restored") == NULL, "no spurious reset on consecutive map change");
+		}
+
+		/* 19d. All humans genuinely disconnect (while bots stay playing) -> options RESET cleanly to defaults! */
+		Mock_ResetCaptures ();
+		mock_clients[1].state = cs_zombie;
+		mock_clients[1].name[0] = 0;
+		SV_Vote_ClientDrop (&mock_clients[1]);
+		CHECK (Cvar_IntValue ("jb_crash_bot_vip") == 1, "1 human still left -> jb_crash_bot_vip still 1");
+		CHECK (Cvar_IntValue ("crash_team_outline") == 1, "1 human still left -> crash_team_outline still 1");
+		mock_clients[0].state = cs_zombie;
+		mock_clients[0].name[0] = 0;
+		SV_Vote_ClientDrop (&mock_clients[0]);
+		CHECK (Cvar_IntValue ("jb_crash_bot_vip") == 0, "all humans left (bots remain) -> jb_crash_bot_vip reset to 0");
+		CHECK (Cvar_IntValue ("crash_team_outline") == 0, "all humans left (bots remain) -> crash_team_outline reset to 0");
+		CHECK (strstr (cap_com_printf, "restored 2 voteable option") != NULL,
+			"genuinely empty server restored both voted Crash options");
+
+		/* 19e. All humans disconnect DURING a map change (via SV_Vote_ClientDrop while cs_spawning) ->
+		 * persists inside 20s reconnect grace, then resets cleanly once grace expires! */
+		mock_clients[0].state = cs_spawned;
+		strcpy (mock_clients[0].name, "Joyeuse");
+		mock_clients[0].edict = &mock_edicts[1];
+		mock_clients[0].edict->client = &mock_gclients[0];
+		SV_Vote_ClientBegin (&mock_clients[0]);
+		CHECK (SendCmd (&mock_clients[0], "voteset jb_crash_bot_vip 1") == true, "re-vote jb_crash_bot_vip = 1");
+		CHECK (SendCmd (&mock_clients[0], "voteset crash_team_outline 1") == true, "re-vote crash_team_outline = 1");
+		CHECK (Cvar_IntValue ("jb_crash_bot_vip") == 1 && Cvar_IntValue ("crash_team_outline") == 1,
+			"both Crash options active before mid-transition disconnect");
+
+		Mock_ResetCaptures ();
+		mock_clients[0].state = cs_connected;
+		SV_Vote_Reset ();
+		svs.realtime = 0;
+		mock_clients[0].state = cs_spawning;
+		SV_Vote_Frame ();
+		/* Human quits during map transition (before SV_Vote_ClientBegin) */
+		mock_clients[0].state = cs_zombie;
+		mock_clients[0].name[0] = 0;
+		SV_Vote_ClientDrop (&mock_clients[0]);
+		CHECK (Cvar_IntValue ("jb_crash_bot_vip") == 1 && Cvar_IntValue ("crash_team_outline") == 1,
+			"mid-transition drop waits for 20s reconnect grace (protects ClientLoadNewPAK / reconnect)");
+		CHECK (SV_Vote_PendingEmptyReset () == true, "SV_Vote_PendingEmptyReset true during grace");
+		mock_now_ms += 10000;
+		SV_Vote_Frame ();
+		CHECK (Cvar_IntValue ("jb_crash_bot_vip") == 1 && Cvar_IntValue ("crash_team_outline") == 1,
+			"options still protected at 10s into reconnect grace");
+		mock_now_ms += 10000;
+		SV_Vote_Frame ();
+		CHECK (Cvar_IntValue ("jb_crash_bot_vip") == 0,
+			"jb_crash_bot_vip reset to 0 once 20s reconnect grace expires");
+		CHECK (Cvar_IntValue ("crash_team_outline") == 0,
+			"crash_team_outline reset to 0 once 20s reconnect grace expires");
+		CHECK (SV_Vote_PendingEmptyReset () == false, "SV_Vote_PendingEmptyReset false after grace reset");
+		CHECK (strstr (cap_com_printf, "restored 2 voteable option") != NULL,
+			"post-grace reset restored both options and logged once");
 	}
 
 	if (dump)

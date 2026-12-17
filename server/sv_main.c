@@ -3106,6 +3106,11 @@ static void SV_CheckAutoIdle (void)
 	if (!sv_autoidle->intvalue || g_idle->intvalue)
 		return;
 
+#if KINGPIN
+	if (SV_Vote_PendingEmptyReset ())
+		return;
+#endif
+
 	for (i=0,cl=svs.clients ; i<maxclients->intvalue ; i++,cl++)
 	{
 		if (cl->state)
@@ -3197,6 +3202,12 @@ void SV_Frame (int msec)
 		if (g_idle->intvalue)
 			Master_Heartbeat ();
 
+#if KINGPIN
+		// KPX: let pending post-map-change empty-server option reset expire even if a mod forced g_idle
+		if (g_idle->intvalue && SV_Vote_PendingEmptyReset ())
+			SV_Vote_Frame ();
+#endif
+
 #ifdef _WIN32
 		// MH: release mutex before sleeping
 		Sys_ReleaseConsoleMutex();
@@ -3204,7 +3215,14 @@ void SV_Frame (int msec)
 
 		// MH: sleep until next heartbeat in idle mode
 		if (g_idle->intvalue)
-			NET_Sleep (public_server->intvalue ? svs.last_heartbeat + HEARTBEAT_SECONDS*1000 - curtime : 0x7fffffff);
+		{
+			int sleep_ms = public_server->intvalue ? svs.last_heartbeat + HEARTBEAT_SECONDS*1000 - curtime : 0x7fffffff;
+#if KINGPIN
+			if (SV_Vote_PendingEmptyReset () && sleep_ms > 1000)
+				sleep_ms = 1000;
+#endif
+			NET_Sleep (sleep_ms);
+		}
 		else
 			NET_Sleep (sv.time - svs.realtime);
 
