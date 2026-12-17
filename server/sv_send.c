@@ -315,6 +315,18 @@ static void SV_AddMessageSingle (client_t *cl, qboolean reliable)
 	if (data[0] == svc_layout)
 	{
 		int max_layout = (cl->protocol == PROTOCOL_KPX) ? KPX_MAX_LAYOUT : 1024;
+#if KINGPIN
+		if (cl->protocol != PROTOCOL_KPX && SV_ClientAcceptsKPXPatch (cl))
+		{
+			/* KPX clients on Protocol 32 have a KPX_MAX_LAYOUT buffer; allow up to 1350 bytes
+			 * (clamped below this client's message buffsize) so full KPX MOTDs never clip. */
+			int kpx_p32_max = cl->netchan.message.buffsize - 16;
+			if (kpx_p32_max > 1350)
+				kpx_p32_max = 1350;
+			if (kpx_p32_max > max_layout)
+				max_layout = kpx_p32_max;
+		}
+#endif
 		if (MSG_GetLength() > max_layout + 1)
 		{
 			if (sv_gamedebug->intvalue)
