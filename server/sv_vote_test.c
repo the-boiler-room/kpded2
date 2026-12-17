@@ -597,7 +597,7 @@ int main (int argc, char **argv)
 	CHECK (SendCmd (&mock_clients[0], "weapnext") == true, "weapnext -> Page 3");
 	AssertCenterprintGeometry (cap_centerprint[0], "Crash Server Options p3");
 	CHECK (strstr (cap_centerprint[0], "=== SERVER OPTIONS (3/9) ===") != NULL, "weapnext advanced to page 3/9");
-	CHECK (strstr (cap_centerprint[0], "1. Bots Carry Bomb [ON]") != NULL, "Bots Carry Bomb [ON] on page 3 slot 1");
+	CHECK (strstr (cap_centerprint[0], "1. Bots Carry Bomb [OFF]") != NULL, "Bots Carry Bomb [OFF] on page 3 slot 1");
 	CHECK (strstr (cap_centerprint[0], "2. 2x Point Blank [Shotgun]") != NULL, "2x Point Blank [Shotgun] on page 3 slot 2");
 
 	/* Pick Choice option (slot 2 = crash_pointblank_2x) -> opens mini choice picker -> pick 3 (All) */

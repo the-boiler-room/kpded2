@@ -1732,7 +1732,7 @@ static const sv_vote_setting_t s_sv_vote_settings[] = {
 	{ "crash_radar_teammates", "Team Radar Blips",  SV_VSET_TOGGLE,  "1",   "",  1, 0, { NULL }, { NULL }, SV_VMODE_CRASH },
 	{ "crash_team_outline",    "Teammate Outlines", SV_VSET_TOGGLE,  "0",   "",  1, 0, { NULL }, { NULL }, SV_VMODE_CRASH },
 	{ "jb_crash_bot_vip",      "Bots Can Be VIP",   SV_VSET_TOGGLE,  "0",   "",  1, 0, { NULL }, { NULL }, SV_VMODE_CRASH },
-	{ "jb_crash_bot_bomb",     "Bots Carry Bomb",   SV_VSET_TOGGLE,  "1",   "",  1, 0, { NULL }, { NULL }, SV_VMODE_CRASH },
+	{ "jb_crash_bot_bomb",     "Bots Carry Bomb",   SV_VSET_TOGGLE,  "0",   "",  1, 0, { NULL }, { NULL }, SV_VMODE_CRASH },
 	{ "crash_pointblank_2x",   "2x Point Blank",    SV_VSET_CHOICES, "1",   "",  1, 3, { "Off", "Shotgun", "All", NULL, NULL },                       { "0", "1", "2", NULL, NULL },         SV_VMODE_CRASH },
 	{ "crash_melee_50",        "50 Melee Damage",   SV_VSET_TOGGLE,  "1",   "",  1, 0, { NULL }, { NULL }, SV_VMODE_CRASH },
 	{ "crash_backstab",        "Backstab",          SV_VSET_TOGGLE,  "1",   "",  1, 0, { NULL }, { NULL }, SV_VMODE_CRASH },
