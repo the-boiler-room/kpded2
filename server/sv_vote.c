@@ -506,12 +506,62 @@ static void SV_Vote_Stuff (client_t *cl, const char *text)
 	SV_AddMessage (cl, true);
 }
 
+static qboolean SV_Vote_ServerHasBots (void)
+{
+	if (Cvar_FindVar ("jb_enable") != NULL
+		|| Cvar_FindVar ("jb_skill") != NULL
+		|| Cvar_FindVar ("jb_min_players") != NULL
+		|| Cvar_FindVar ("jb_bot_mode") != NULL)
+		return true;
+	return false;
+}
+
+static void SV_Vote_SendBotState (client_t *cl)
+{
+	cvar_t	*cv_en;
+	cvar_t	*cv_mode;
+	cvar_t	*cv_sk;
+	cvar_t	*cv_ch;
+	int		mode_wire = 0;
+	float	skill = 1.0f;
+	int		chat_on = 1;
+
+	if (!cl || !SV_Vote_ServerHasBots ())
+		return;
+
+	cv_en   = Cvar_FindVar ("jb_enable");
+	cv_mode = Cvar_FindVar ("jb_bot_mode");
+	cv_sk   = Cvar_FindVar ("jb_skill");
+	cv_ch   = Cvar_FindVar ("jb_chat");
+
+	if ((cv_en && cv_en->string && cv_en->string[0] && atoi (cv_en->string) == 0)
+		|| (cv_mode && cv_mode->string && Q_stricmp (cv_mode->string, "off") == 0))
+		mode_wire = 1;
+	else if (cv_mode && cv_mode->string && Q_stricmp (cv_mode->string, "level") == 0)
+		mode_wire = 2;
+	else
+		mode_wire = 0;
+
+	if (cv_sk && cv_sk->string && cv_sk->string[0])
+	{
+		double v = atof (cv_sk->string);
+		if (v > 0.0)
+			skill = (float)v;
+	}
+
+	if (cv_ch && cv_ch->string && cv_ch->string[0] && atoi (cv_ch->string) == 0)
+		chat_on = 0;
+
+	SV_Vote_Stuff (cl, va ("\x7fp vbots %d %.2f %d\n", mode_wire, skill, chat_on));
+}
+
 static void SV_Vote_SendConfig (client_t *cl)
 {
 	int allow = (sv_allow_vote && sv_allow_vote->intvalue != 0) ? 1 : 0;
 	int allow_srv = (allow && sv_allow_vote_server && sv_allow_vote_server->intvalue != 0) ? 1 : 0;
 	unsigned int mhash = (allow && sv_vote_cache_valid) ? sv_vote_map_hash : 0u;
 	SV_Vote_Stuff (cl, va ("\x7fp vcfg %d %d %08x\n", allow, allow_srv, mhash));
+	SV_Vote_SendBotState (cl);
 }
 
 static void SV_Vote_BroadcastConfig (void)
@@ -1900,13 +1950,6 @@ static int SV_Vote_ClientSlot (const client_t *cl)
 	return slot;
 }
 
-static qboolean SV_Vote_ServerHasBots (void)
-{
-	if (Cvar_FindVar ("jb_enable") != NULL || Cvar_FindVar ("jb_skill") != NULL)
-		return true;
-	return false;
-}
-
 static int SV_Vote_CurrentModeBit (void)
 {
 	int tp = Cvar_IntValue ("teamplay");
@@ -2273,7 +2316,7 @@ static void SV_Vote_PrintCommands (client_t *cl)
 		SV_ClientPrintf (cl, PRINT_HIGH,
 			"--- Bot Vote Commands ---\n"
 			"  vote bots / nobots / levelbots       - Auto-fill / bots off / level teams only\n"
-			"  vote botskill <easy|casual|normal|hard|brutal> - Set bot difficulty\n"
+			"  vote botskill <soft|easy|medium|hard|real> - Set bot difficulty\n"
 			"  vote botchat <on|off>                - Toggle bot chat\n"
 			"  vote morebots / lessbots             - Increase or decrease bot count\n"
 			"  vote botcount <N|default>            - Set target player count (2..24 or default)\n"
@@ -2665,7 +2708,7 @@ static void SV_Vote_TextMenuBuildPage (client_t *cl, sv_vote_tmenu_t *tm, char *
 		cvar_t *cv_sk = Cvar_FindVar ("jb_skill");
 		int cur_tier = KP_Vote_BotSkillTierFromFloat ((cv_sk && cv_sk->string[0]) ? (float)atof (cv_sk->string) : 1.0f);
 		static const char *const tier_desc[KP_VOTE_BOTSKILL_COUNT] = {
-			"Easy (0.65)", "Casual (0.85)", "Normal (1.00)", "Hard (1.25)", "Brutal (1.50)"
+			"Soft (0.65)", "Easy (0.85)", "Medium (1.00)", "Hard (1.25)", "Real (1.50)"
 		};
 		int i;
 

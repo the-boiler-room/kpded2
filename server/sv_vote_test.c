@@ -753,12 +753,32 @@ int main (int argc, char **argv)
 	Mock_ResetCaptures ();
 	SendCmd (&mock_clients[0], "use tommygun"); /* 4 = Bot Skill */
 	AssertCenterprintGeometry (cap_centerprint[0], "Bot Skill");
-	CHECK (strstr (cap_centerprint[0], "3. Normal (1.00) [now]") != NULL, "Normal tier marked [now]");
+	CHECK (strstr (cap_centerprint[0], "1. Soft (0.65)") != NULL, "Soft tier shown");
+	CHECK (strstr (cap_centerprint[0], "2. Easy (0.85)") != NULL, "Easy tier shown");
+	CHECK (strstr (cap_centerprint[0], "3. Medium (1.00) [now]") != NULL, "Medium tier marked [now]");
+	CHECK (strstr (cap_centerprint[0], "4. Hard (1.25)") != NULL, "Hard tier shown");
+	CHECK (strstr (cap_centerprint[0], "5. Real (1.50)") != NULL, "Real tier shown");
 	Mock_ResetCaptures ();
 	SendCmd (&mock_clients[0], "use automatic"); /* Crash alias for 4 = Hard */
 	CHECK (!SV_Vote_TextMenuActive (&mock_clients[0]), "Menu closes after Bot Skill pick");
 	CHECK (cap_game_cmd_count == 1 && strcmp (cap_game_cmds[0], "vote botskill hard") == 0,
 		"Forwarded 'vote botskill hard' to game DLL");
+
+	/* Pick Soft (1) and Real (5) to verify Kingpin skill tier args */
+	SendCmd (&mock_clients[0], "vote");
+	SendCmd (&mock_clients[0], "3");
+	SendCmd (&mock_clients[0], "4");
+	Mock_ResetCaptures ();
+	SendCmd (&mock_clients[0], "1");
+	CHECK (cap_game_cmd_count == 1 && strcmp (cap_game_cmds[0], "vote botskill soft") == 0,
+		"Forwarded 'vote botskill soft' to game DLL");
+	SendCmd (&mock_clients[0], "vote");
+	SendCmd (&mock_clients[0], "3");
+	SendCmd (&mock_clients[0], "4");
+	Mock_ResetCaptures ();
+	SendCmd (&mock_clients[0], "5");
+	CHECK (cap_game_cmd_count == 1 && strcmp (cap_game_cmds[0], "vote botskill real") == 0,
+		"Forwarded 'vote botskill real' to game DLL");
 
 	/* Bot Options page 2: More Bots (+2) */
 	SendCmd (&mock_clients[0], "vote");
@@ -867,7 +887,8 @@ int main (int argc, char **argv)
 		"votecommands lists voteserver/votemove");
 	CHECK (strstr (cap_client_print, "voteset <cvar> <value>") != NULL, "votecommands lists voteset");
 	CHECK (strstr (cap_client_print, "yes / no / abstain") != NULL, "votecommands lists yes/no/abstain");
-	CHECK (strstr (cap_client_print, "vote botskill") != NULL, "votecommands lists JoyBots commands when enabled");
+	CHECK (strstr (cap_client_print, "vote botskill <soft|easy|medium|hard|real>") != NULL,
+		"votecommands lists JoyBots Kingpin skill names when enabled");
 	CHECK (strstr (cap_client_print, "crash_pointblank_2x") != NULL, "votecommands lists Crash options dynamically");
 	CHECK (strstr (cap_client_print, "crash_weap_order") != NULL, "votecommands lists crash_weap_order in Crash");
 	CHECK (strstr (cap_client_print, "crash_round_hold") != NULL, "votecommands lists crash_round_hold in Crash");
@@ -1491,6 +1512,58 @@ int main (int argc, char **argv)
 		CHECK (SV_Vote_PendingEmptyReset () == false, "SV_Vote_PendingEmptyReset false after grace reset");
 		CHECK (strstr (cap_com_printf, "restored 2 voteable option") != NULL,
 			"post-grace reset restored both options and logged once");
+	}
+
+	/* 20. Server-side vbots sync to KPX clients even when 0 bots are spawned */
+	{
+		char all_stuff[2048];
+		int k;
+
+		/* 20a. JoyBots active with 0 bots spawned -> ClientBegin sends vcfg + vbots (Auto-Fill=0) */
+		SetupWorld ("main", 1, 0, 1, true);
+		Cvar_Get ("jb_bot_mode", "autofill", 0);
+		mock_clients[0].has_vote_proto = true;
+		Mock_ResetCaptures ();
+		SV_Vote_ClientBegin (&mock_clients[0]);
+		all_stuff[0] = 0;
+		for (k = 0; k < cap_stufftext_count; k++)
+			strncat (all_stuff, cap_stufftext[k], sizeof(all_stuff) - strlen (all_stuff) - 1);
+		CHECK (strstr (all_stuff, "\x7fp vcfg ") != NULL, "vbots test: ClientBegin emitted vcfg");
+		CHECK (strstr (all_stuff, "\x7fp vbots 0 1.00 1\n") != NULL,
+			"vbots test: ClientBegin emitted vbots 0 (Auto-Fill) at 0 spawned bots");
+
+		/* 20b. jb_bot_mode=level + skill=1.50 + chat=0 -> vmaps emits vbots 2 1.50 0 */
+		Cvar_Set ("jb_bot_mode", "level");
+		Cvar_Set ("jb_skill", "1.50");
+		Cvar_Set ("jb_chat", "0");
+		Mock_ResetCaptures ();
+		SendCmd (&mock_clients[0], "\x7fp vmaps 2 0");
+		all_stuff[0] = 0;
+		for (k = 0; k < cap_stufftext_count; k++)
+			strncat (all_stuff, cap_stufftext[k], sizeof(all_stuff) - strlen (all_stuff) - 1);
+		CHECK (strstr (all_stuff, "\x7fp vbots 2 1.50 0\n") != NULL,
+			"vbots test: vmaps emitted vbots 2 (Level) 1.50 0");
+
+		/* 20c. jb_enable=0 -> vmaps emits vbots 1 (Off) */
+		Cvar_Set ("jb_enable", "0");
+		Mock_ResetCaptures ();
+		SendCmd (&mock_clients[0], "\x7fp vmaps 2 0");
+		all_stuff[0] = 0;
+		for (k = 0; k < cap_stufftext_count; k++)
+			strncat (all_stuff, cap_stufftext[k], sizeof(all_stuff) - strlen (all_stuff) - 1);
+		CHECK (strstr (all_stuff, "\x7fp vbots 1 1.50 0\n") != NULL,
+			"vbots test: jb_enable=0 emitted vbots 1 (Off)");
+
+		/* 20d. Server without JoyBots cvars -> must NOT emit vbots */
+		SetupWorld ("main", 1, 0, 1, false);
+		mock_clients[0].has_vote_proto = true;
+		Mock_ResetCaptures ();
+		SV_Vote_ClientBegin (&mock_clients[0]);
+		all_stuff[0] = 0;
+		for (k = 0; k < cap_stufftext_count; k++)
+			strncat (all_stuff, cap_stufftext[k], sizeof(all_stuff) - strlen (all_stuff) - 1);
+		CHECK (strstr (all_stuff, "\x7fp vbots ") == NULL,
+			"vbots test: non-bot server omits vbots");
 	}
 
 	if (dump)

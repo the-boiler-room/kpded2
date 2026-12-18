@@ -228,6 +228,28 @@ int KP_Vote_MapMatchesMode (const kp_vote_map_t *m, int dm, int tp, const char *
 
 int KP_Vote_ParseLegacyPrint (const char *msg, char *out_desc, int desc_size, int *out_yes, int *out_total);
 
+/* Parsed bot-mode / skill / chat / target-count updates from server print broadcasts (supports multi-line coalesced svc_print). */
+typedef struct
+{
+	int		has_mode;
+	int		mode;			/* 0=enabled, 1=removed/off, 2=level teams */
+	int		has_skill;
+	float	skill;
+	int		has_chat;
+	int		chat;			/* 0=off, 1=on */
+	int		has_target;
+	int		target_count;	/* 0=auto, >0=target player count */
+} kp_vote_bot_print_t;
+
+int KP_Vote_ParseBotPrint (const char *msg, kp_vote_bot_print_t *out);
+
+/* Safety grace period (ms) past 0s left before even an authoritative KPX server vote
+   auto-expires locally so a lost final vst packet can never permanently wedge the F4 menu. */
+#define KP_VOTE_KPX_EXPIRE_GRACE_MS	5000
+
+/* Returns 1 if an active vote should transition locally to KP_VSTAT_TIMEOUT given remaining ms. */
+int KP_Vote_ShouldExpireActive (int status, int rem_ms, int local_sim, int legacy_vote, int server_kpx);
+
 /* Parses an indented MonkeyMod/CompBots "maplist" response line (e.g. "   team_fucked_2018   team_japan")
    into 0..4 map BSP tokens. Returns number of tokens parsed (0 if line is not a maplist entry). */
 int KP_Vote_ParseLegacyMapLine (const char *line, char out_maps[4][KP_VOTE_BSP_LEN]);
@@ -271,7 +293,7 @@ const char *KP_Vote_ToggleOppositeValue (int cur_on);
    Returns 1 and writes *out_val when valid, 0 otherwise. */
 int KP_Vote_ValidateNumericInput (const char *buf, int min_v, int max_v, int allow_zero, int *out_val);
 
-/* Bot difficulty tiers matching JoyBots (easy=0.65, casual=0.85, normal=1.00, hard=1.25, brutal=1.50). */
+/* Bot difficulty tiers matching Kingpin (soft=0.65, easy=0.85, medium=1.00, hard=1.25, real=1.50). */
 #define KP_VOTE_BOTSKILL_COUNT	5
 int KP_Vote_BotSkillTierFromFloat (float skill);
 const char *KP_Vote_BotSkillTierLabel (int tier);
@@ -305,6 +327,54 @@ float KP_Vote_ComputeMenuScale (int vid_w, int vid_h, float menusize_val, float 
    text scales to the same degree as chat messages, clamped so panel_w x panel_h stays within
    44% of screen width and 22% of screen height. */
 float KP_Vote_ComputeHudPanelScale (int vid_w, int vid_h, float gui_scale, int panel_w, int panel_h, int can_scale_2d);
+
+/* Vote-O-Matic 3D Pawn-O-Matic split-flap animation & twin-cabinet routing helpers */
+#define KP_VOTE_FLAP_DURATION_MS	200
+#define KP_VOTE_FLAP_STAGGER_MS		24
+#define KP_VOTE_FLAP_SCROLL_MS		150
+
+#define KP_VOTE_FLAP_WAIT			0
+#define KP_VOTE_FLAP_FOLD_TOP		1
+#define KP_VOTE_FLAP_UNFOLD_BOT		2
+#define KP_VOTE_FLAP_REST			3
+
+/* Canonical right-cabinet screen IDs for twin-cabinet category routing */
+#define KP_VSCR_MAP					1
+#define KP_VSCR_KICK				2
+#define KP_VSCR_SERVER				3
+#define KP_VSCR_BOTS				4
+#define KP_VSCR_SETTINGS			5
+#define KP_VSCR_BOTDBG				6
+#define KP_VSCR_ADDBOT				7
+#define KP_VSCR_RESTART				8
+
+/* 6 top-level left-cabinet categories (+ solid metal spacer + EXIT) */
+#define KP_VCAT_MAP					0
+#define KP_VCAT_SERVER				1
+#define KP_VCAT_KICK				2
+#define KP_VCAT_RESTART				3
+#define KP_VCAT_BOTS				4
+#define KP_VCAT_SETTINGS			5
+#define KP_VCAT_MAIN_COUNT			6
+
+typedef struct
+{
+	int		active;			/* 1 while animating, 0 when settled at rest */
+	int		phase;			/* KP_VOTE_FLAP_* */
+	float	local_t;		/* 0..1 progress for this row */
+	float	top_shade;		/* static upper-half shade (always 1.0 at rest) */
+	float	bot_shade;		/* static lower-half shade (always 1.0 at rest — identical to top!) */
+	float	flap_scale;		/* 0..1 vertical scale of moving half-flap */
+	float	flap_flare;		/* 0..1 subtle 3D perspective width flare toward camera */
+	float	flap_shade;		/* angle lighting of moving flap ONLY during phases 1 & 2 */
+} kp_vote_flap_t;
+
+void KP_Vote_EvalSplitFlap (int elapsed_ms, int row_idx, kp_vote_flap_t *out);
+void KP_Vote_EvalSplitFlapEx (int elapsed_ms, int delay_ms, int duration_ms, kp_vote_flap_t *out);
+int KP_Vote_LeftCategoryForScreen (int screen_id);
+int KP_Vote_BotOptionCount (int botdbg_allowed);
+void KP_Vote_FormatOdometer (int count, char out_digits[4]);
+int KP_Vote_FormatOdometerEx (int count, char *out_digits, int max_digits);
 
 #ifdef __cplusplus
 }
