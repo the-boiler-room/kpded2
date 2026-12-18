@@ -252,6 +252,9 @@ cvar_t	*sv_download_precache;
 // MH: upstream bandwidth available
 cvar_t	*sv_bandwidth;
 
+// KPX: max per-client download rate in KB/s for KPX clients (legacy MH clients stay capped at 1000)
+cvar_t	*sv_download_maxrate;
+
 // MH: underwater sound
 cvar_t	*sv_underwater_sound;
 #endif
@@ -2774,9 +2777,6 @@ static void SV_CheckTimeouts (void)
 	client_t	*cl;
 	int			droppoint;
 	int			zombiepoint;
-#if KINGPIN
-	int			dlrate = 0;
-#endif
 
 	droppoint = svs.realtime - 1000*timeout->intvalue;
 	zombiepoint = svs.realtime - 1000*zombietime->intvalue;
@@ -2894,13 +2894,10 @@ requestfps:
 			// MH: update download speed if bandwidth is limited
 			if (cl->download && sv_bandwidth->intvalue > 0)
 			{
-				int rate;
-				if (!dlrate)
-					dlrate = GetDownloadRate();
-				if (cl->patched || cl->has_xdownload)
-					rate = dlrate;
-				else
-					rate = dlrate > 200 ? 200 : dlrate;
+				int rate = SV_GetDownloadRateForClient (cl);
+				int dt;
+				float cap;
+
 				if (cl->downloadrate != rate && (cl->patched || cl->has_xdownload || (cl->cl_maxfps && cl->cl_maxfps != -1)))
 				{
 					cl->downloadrate = rate;
@@ -2908,10 +2905,22 @@ requestfps:
 					MSG_WriteString (va(cl->patched || cl->has_xdownload ? "\177p dlr %d 1\n" : "set cl_maxfps %d\n", rate));
 					SV_AddMessage (cl, true);
 				}
-				// give download tokens
-				cl->downloadtokens += rate / sv_fps->value;
-				if (cl->downloadtokens > rate)
-					cl->downloadtokens = rate;
+				// refill download tokens smoothly by elapsed ms (keeps sync with SV_NextPushDownload_f)
+				dt = curtime - cl->downloadtoken_time;
+				if (dt > 0)
+				{
+					cl->downloadtokens += (float)rate * (dt / 1000.0f);
+					cl->downloadtoken_time = curtime;
+				}
+				else if (dt < 0)
+				{
+					cl->downloadtoken_time = curtime;
+				}
+				cap = rate * 0.25f;
+				if (cap < 32.0f)
+					cap = 32.0f;
+				if (cl->downloadtokens > cap)
+					cl->downloadtokens = cap;
 			}
 #endif
 		}
@@ -3174,6 +3183,11 @@ void SV_Frame (int msec)
 
 	// get packets from clients
 	SV_ReadPackets ();
+
+#if KINGPIN
+	// KPX: immediately kick off downloads whose background compression/caching just completed (avoids up to 100 ms tick stall)
+	SV_PumpReadyDownloads ();
+#endif
 
 	// move autonomous things around if enough time has passed
 	if (!sv_timedemo->intvalue && svs.realtime < sv.time)
@@ -4062,6 +4076,10 @@ void SV_Init (void)
 	// MH: upstream bandwidth available
 	sv_bandwidth = Cvar_Get ("sv_bandwidth", "0", 0);
 	sv_bandwidth->help = "The upstream bandwidth available in KB/s. This determines how fast downloads can be. Default 0 (no limit).\n";
+
+	// KPX: per-client max download rate in KB/s for KPX clients
+	sv_download_maxrate = Cvar_Get ("sv_download_maxrate", "4000", 0);
+	sv_download_maxrate->help = "Maximum per-client download rate in KB/s for KPX clients (60-20000, default 4000). Legacy MH clients stay capped at 1000 KB/s. Still bounded by sv_bandwidth if set.\n";
 
 	// MH: underwater sound
 	sv_underwater_sound = Cvar_Get ("sv_underwater_sound", "0", 0);

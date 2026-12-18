@@ -2499,6 +2499,38 @@ static void SV_SetClientEntityEvents (client_t *cl)
 
 /*
 =======================
+SV_PumpReadyDownloads
+
+KPX: immediately start downloads whose background compression/caching thread has
+finished, instead of waiting up to a full server frame (100 ms at 10 Hz).
+=======================
+*/
+#if KINGPIN
+void SV_PumpReadyDownloads (void)
+{
+	int			i;
+	client_t	*c;
+
+	if (!svs.clients || !maxclients)
+		return;
+
+	for (i = 0, c = svs.clients; i < maxclients->intvalue; i++, c++)
+	{
+		if (c->state != cs_spawning)
+			continue;
+		if (c->downloadcache && CheckCachedDownload (c->downloadcache) && c->downloadsize != c->downloadcache->compsize)
+		{
+			PushDownload (c, true);
+			SV_WriteReliableMessages (c, c->netchan.message.buffsize);
+			if (c->netchan.message.cursize)
+				Netchan_Transmit (&c->netchan, 0, NULL);
+		}
+	}
+}
+#endif
+
+/*
+=======================
 SV_SendClientMessages
 =======================
 */

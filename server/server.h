@@ -202,7 +202,7 @@ typedef struct download_t
 	byte *compbuf;
 	int compres;
 	int refc;
-	int fd;
+	volatile int fd;
 	intptr_t thread;
 } download_t;
 #endif
@@ -255,6 +255,7 @@ typedef struct client_s
 	int				downloadpos;		// MH: download position
 	int				downloadrate;		// MH: download rate (KB/s)
 	float			downloadtokens;		// MH: download tokens (to enforce rate)
+	int				downloadtoken_time;	// KPX: curtime of last millisecond download token refill
 	download_t		*downloadcache;		// MH: compressed/cached file
 	qboolean		downloadpak;		// MH: download is a pak
 	qboolean		has_xdownload;		// MH: svc_xdownload is supported
@@ -620,6 +621,9 @@ extern cvar_t	*sv_download_precache;
 // MH: upstream bandwidth available
 extern cvar_t	*sv_bandwidth;
 
+// KPX: per-client max download rate (KB/s) for KPX clients (default 4000; legacy clients stay capped at 1000)
+extern cvar_t	*sv_download_maxrate;
+
 // MH: underwater sound
 extern cvar_t	*sv_underwater_sound;
 #endif
@@ -789,6 +793,9 @@ qboolean CheckCachedDownload(download_t *download);
 void ClearCachedDownloads();
 void PushDownload (client_t *cl, qboolean start);
 int GetDownloadRate();
+int SV_GetDownloadRateForClient (const client_t *cl);
+qboolean SV_DownloadShouldCompress (const char *name, int remaining_bytes);
+void SV_PumpReadyDownloads (void);
 #endif
 
 //

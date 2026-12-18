@@ -20,6 +20,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 // sv_user.c -- server code for moving users
 
 #include "server.h"
+#include "sv_dlpolicy.h"
 
 edict_t	*sv_player;
 
@@ -33,9 +34,11 @@ char	svBeginStuffString[1100];
 
 #include <sys/stat.h>
 #ifdef _WIN32
+#include <intrin.h>
 // MH: these functions are present in msvcrt.dll
 #define stat _stati64
 #define fstat _fstati64
+void NET_InterruptSleep (void);
 #endif
 
 download_t *downloads;
@@ -62,25 +65,15 @@ static void *CacheDownload(void *arg)
 
 	do
 	{
-		char buf[0x4000];
-		int r = read(d->fd, buf, c < sizeof(buf) ? c : sizeof(buf));
+		byte buf[0x8000];
+		int r = read(d->fd, buf, c < (int)sizeof(buf) ? c : (int)sizeof(buf));
 		if (r <= 0)
 			break;
 		c -= r;
 		if (d->compbuf)
 		{
-			if (!zs.next_in)
-			{ // make the first 1KB available as soon as possible
-				zs.next_in = buf;
-				zs.avail_in = 1024;
-				deflate(&zs, Z_BLOCK);
-				zs.avail_in += r - 1024;
-			}
-			else
-			{
-				zs.next_in = buf;
-				zs.avail_in = r;
-			}
+			zs.next_in = buf;
+			zs.avail_in = r;
 			d->compres = deflate(&zs, 0);
 			if (d->compres || !zs.avail_out)
 				break;
@@ -94,7 +87,14 @@ static void *CacheDownload(void *arg)
 		deflateEnd(&zs);
 	}
 	close(d->fd);
+#ifdef _WIN32
+	_ReadWriteBarrier ();
 	d->fd = -1;
+	NET_InterruptSleep ();
+#else
+	__sync_synchronize ();
+	d->fd = -1;
+#endif
 	return 0;
 }
 
@@ -157,7 +157,7 @@ download_t *NewCachedDownload(client_t *cl, qboolean compress)
 						d->compsize = 0;
 						d->compbuf = Z_Realloc(d->compbuf, d->size - d->offset);
 						d->fd = dup(fileno(cl->download));
-						d->thread = Sys_StartThread(CacheDownload, d, -1);
+						d->thread = Sys_StartThread(CacheDownload, d, 0);
 						return d;
 					}
 				}
@@ -190,7 +190,7 @@ download_t *NewCachedDownload(client_t *cl, qboolean compress)
 	}
 	d->name = CopyString (cl->downloadFileName, TAGMALLOC_DOWNLOAD_CACHE);
 	d->fd = dup(fileno(cl->download));
-	d->thread = Sys_StartThread(CacheDownload, d, -1);
+	d->thread = Sys_StartThread(CacheDownload, d, 0);
 	d->next = downloads;
 	downloads = d;
 	return d;
@@ -1712,7 +1712,29 @@ void SV_NextPushDownload_f (void)
 	if (!sv_client->download || (sv_client->downloadcache && sv_client->downloadsize != sv_client->downloadcache->compsize))
 		return;
 
-	for (n=1;; n++)
+	// KPX: smooth millisecond token refill when sv_bandwidth is enforced (eliminates 100 ms tick pauses)
+	if (sv_bandwidth->intvalue > 0)
+	{
+		int dt = curtime - sv_client->downloadtoken_time;
+		int rate = sv_client->downloadrate > 0 ? sv_client->downloadrate : SV_GetDownloadRateForClient (sv_client);
+		float cap = rate * 0.25f;
+
+		if (cap < 32.0f)
+			cap = 32.0f;
+		if (dt > 0)
+		{
+			sv_client->downloadtokens += (float)rate * (dt / 1000.0f);
+			if (sv_client->downloadtokens > cap)
+				sv_client->downloadtokens = cap;
+			sv_client->downloadtoken_time = curtime;
+		}
+		else if (dt < 0)
+		{
+			sv_client->downloadtoken_time = curtime;
+		}
+	}
+
+	for (n=1; n <= SV_MAX_XDL_BURST; n++)
 	{
 		if (!Cmd_Argv(n)[0])
 			break;
@@ -1752,40 +1774,50 @@ void SV_NextPushDownload_f (void)
 	}
 }
 
-// MH: calculate per-client download speed limit
-int GetDownloadRate()
+static qboolean SV_ClientIsFastDL (const client_t *cl)
 {
-	int dlrate;
-	if (sv_bandwidth->intvalue)
+	return (cl && cl->has_xdownload && (cl->has_kpxopts || cl->has_modstack || cl->has_vote_proto || cl->protocol == PROTOCOL_KPX)) ? true : false;
+}
+
+// MH + KPX: calculate per-client download speed limit (reserves bandwidth for active in-game players first)
+int SV_GetDownloadRateForClient (const client_t *cl)
+{
+	sv_dlrate_in_t	in;
+	int				j;
+	int				player_reserve = (sv_fps && sv_fps->intvalue > 10) ? 25000 : 14000;
+
+	memset (&in, 0, sizeof(in));
+	in.patched_or_xdl = (cl && (cl->patched || cl->has_xdownload)) ? true : false;
+	in.kpx_fastdl = SV_ClientIsFastDL (cl);
+	in.sv_bandwidth = sv_bandwidth ? sv_bandwidth->intvalue : 0;
+	in.sv_download_maxrate = sv_download_maxrate ? sv_download_maxrate->intvalue : 0;
+
+	if (in.sv_bandwidth > 0)
 	{
-		int j, c = 0, cp = 0;
-		int bw = sv_bandwidth->intvalue;
-		for (j=0 ; j<maxclients->intvalue ; j++)
+		for (j = 0; j < maxclients->intvalue; j++)
 		{
 			if (svs.clients[j].state <= cs_zombie)
 				continue;
 			if (svs.clients[j].download)
 			{
-				c++;
+				in.total_downloaders++;
 				if (svs.clients[j].patched || svs.clients[j].has_xdownload)
-					cp++;
+					in.patched_downloaders++;
 			}
 			else
-				bw -= (svs.clients[j].rate > 14000 ? 14000 : svs.clients[j].rate) / 1000;
+			{
+				int r = svs.clients[j].rate > player_reserve ? player_reserve : svs.clients[j].rate;
+				in.reserved_player_kbps += r / 1000;
+			}
 		}
-		dlrate = bw / (c ? c : 1);
-		if (dlrate > 200 && cp)
-		{
-			dlrate = (bw - (c - cp) * 200) / cp;
-			if (dlrate > 1000) // no higher than 1MB/s
-				dlrate = 1000;
-		}
-		else if (dlrate < 30) // no lower than 30KB/s
-			dlrate = 30;
 	}
-	else
-		dlrate = 1000; // default to 1MB/s
-	return dlrate;
+	return SV_ComputeDownloadRate (&in);
+}
+
+// MH: calculate per-client download speed limit
+int GetDownloadRate()
+{
+	return SV_GetDownloadRateForClient (sv_client);
 }
 
 // MH: check if a file is in the downloadables list
@@ -2347,9 +2379,13 @@ fail:
 	sv_client->downloadpak = ispak;
 
 	{
-		// MH: set initial download tokens (allows 0.5s burst)
-		int dlrate = GetDownloadRate();
-		sv_client->downloadtokens = dlrate * 0.5f;
+		// MH + KPX: set initial download tokens (allows 0.25s burst, min 32 KB) and millisecond refill timestamp
+		int dlrate = SV_GetDownloadRateForClient (sv_client);
+		float init_tokens = dlrate * 0.25f;
+		if (init_tokens < 32.0f)
+			init_tokens = 32.0f;
+		sv_client->downloadtokens = init_tokens;
+		sv_client->downloadtoken_time = curtime;
 		// MH: update patched client's download speed limit
 		if ((sv_client->patched || sv_client->has_xdownload) && sv_client->downloadrate != dlrate)
 		{
@@ -2369,8 +2405,8 @@ fail:
 		SV_AddMessage (sv_client, true);
 	}
 
-	// MH: compress it if compression is available and the download is over 100KB and not a WAV/PNG
-	if (sv_compress_downloads->intvalue > 0 && sv_client->has_xdownload && sv_client->downloadsize - offset >= 100000 && !strstr(name, ".wav") && !strstr(name, ".png") && !strstr(name, ".ogg") && !strstr(name, ".mp3"))
+	// MH + KPX: compress compressible files >= 16 KB (skipping already-compressed formats like .jpg/.png/.ogg/.mp3/.zip/.wav)
+	if (sv_compress_downloads->intvalue > 0 && sv_client->has_xdownload && SV_DownloadShouldCompress (name, sv_client->downloadsize - offset))
 	{
 		if (sv_compress_downloads->intvalue > Z_BEST_COMPRESSION)
 			Cvar_Set("sv_compress_downloads", va("%d", Z_BEST_COMPRESSION));

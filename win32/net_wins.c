@@ -278,21 +278,22 @@ int NET_IPSocket (char *net_interface, int port)
 		return 0;
 	}
 
-	i = net_rcvbuf->intvalue * 1024;
-	if (i)
+	// KPX: default to 512 KB UDP socket buffers when net_rcvbuf/net_sndbuf is 0 so fast xdownload bursts never drop in kernel
+	i = (net_rcvbuf->intvalue > 0 ? net_rcvbuf->intvalue : (net_rcvbuf->intvalue == 0 ? 512 : 0)) * 1024;
+	if (i > 0)
 	{
 		setsockopt (newsocket, SOL_SOCKET, SO_RCVBUF, (char *)&i, sizeof(i));
 		getsockopt (newsocket, SOL_SOCKET, SO_RCVBUF, (char *)&j, &x);
-		if (i != j)
+		if (net_rcvbuf->intvalue > 0 && i != j)
 			Com_Printf ("WARNING: Setting SO_RCVBUF: wanted %d, got %d\n", LOG_NET, i, j);
 	}
 
-	i = net_sndbuf->intvalue * 1024;
-	if (i)
+	i = (net_sndbuf->intvalue > 0 ? net_sndbuf->intvalue : (net_sndbuf->intvalue == 0 ? 512 : 0)) * 1024;
+	if (i > 0)
 	{
 		setsockopt (newsocket, SOL_SOCKET, SO_SNDBUF, (char *)&i, sizeof(i));
 		getsockopt (newsocket, SOL_SOCKET, SO_SNDBUF, (char *)&j, &x);
-		if (i != j)
+		if (net_sndbuf->intvalue > 0 && i != j)
 			Com_Printf ("WARNING: Setting SO_SNDBUF: wanted %d, got %d\n", LOG_NET, i, j);
 	}
 
@@ -523,6 +524,8 @@ char *NET_ErrorString (void)
 void NET_InterruptSleep()
 {
 	struct sockaddr_in addr;
+	if (!ip_sockets[NS_SERVER])
+		return;
 	int s = sizeof(addr);
 	getsockname(ip_sockets[NS_SERVER], (struct sockaddr*)&addr, &s);
 	if (addr.sin_addr.s_addr == INADDR_ANY)
