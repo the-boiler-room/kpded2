@@ -661,23 +661,28 @@ static void SV_Vote_AddMapEntry (const char *bsp)
 	sv_vote_map_count++;
 }
 
-static qboolean SV_Vote_LoadExplicitListText (const char *text)
+static qboolean SV_Vote_LoadExplicitListText (const char *text, int text_len)
 {
 	const char *p = text;
+	const char *limit = (text && text_len >= 0) ? (text + text_len) : NULL;
 	char line[256];
 	int added_before = sv_vote_map_count;
 
-	while (p && *p)
+	while (p && (!limit ? (*p != '\0') : (p < limit && *p != '\0')))
 	{
 		int n = 0;
 		char *s, *end;
 		char tok[KP_VOTE_BSP_LEN];
 		int tn = 0;
 
-		while (*p && *p != '\n' && *p != '\r' && n + 1 < (int)sizeof(line))
-			line[n++] = *p++;
+		while ((!limit ? (*p != '\0') : (p < limit && *p != '\0')) && *p != '\n' && *p != '\r')
+		{
+			if (n + 1 < (int)sizeof(line))
+				line[n++] = *p;
+			p++;
+		}
 		line[n] = 0;
-		while (*p == '\n' || *p == '\r')
+		while ((!limit ? (*p != '\0') : (p < limit && *p != '\0')) && (*p == '\n' || *p == '\r'))
 			p++;
 
 		s = line;
@@ -783,9 +788,10 @@ static qboolean SV_Vote_TryLoadExplicitLists (int dm, const char *ml_cvar)
 	if (ml_cvar && ml_cvar[0])
 	{
 		char *buf = NULL;
-		if (FS_LoadFile (ml_cvar, (void **)&buf) > 0 && buf)
+		int flen = FS_LoadFile (ml_cvar, (void **)&buf);
+		if (flen > 0 && buf)
 		{
-			used_explicit = SV_Vote_LoadExplicitListText (buf);
+			used_explicit = SV_Vote_LoadExplicitListText (buf, flen);
 			FS_FreeFile (buf);
 		}
 		else
@@ -813,15 +819,16 @@ static qboolean SV_Vote_TryLoadExplicitLists (int dm, const char *ml_cvar)
 	{
 		const char *mod_file = Cvar_VariableString ("custom_map_file");
 		char *buf = NULL;
+		int flen = 0;
 
-		if (mod_file && mod_file[0] && FS_LoadFile (mod_file, (void **)&buf) > 0 && buf)
+		if (mod_file && mod_file[0] && (flen = FS_LoadFile (mod_file, (void **)&buf)) > 0 && buf)
 		{
-			used_explicit = SV_Vote_LoadExplicitListText (buf);
+			used_explicit = SV_Vote_LoadExplicitListText (buf, flen);
 			FS_FreeFile (buf);
 		}
-		else if (FS_LoadFile ("maplist.txt", (void **)&buf) > 0 && buf)
+		else if ((flen = FS_LoadFile ("maplist.txt", (void **)&buf)) > 0 && buf)
 		{
-			used_explicit = SV_Vote_LoadExplicitListText (buf);
+			used_explicit = SV_Vote_LoadExplicitListText (buf, flen);
 			FS_FreeFile (buf);
 		}
 	}

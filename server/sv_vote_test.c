@@ -318,7 +318,22 @@ void EXPORT Cbuf_AddText (const char *text)
 
 char *EXPORT FS_Gamedir (void) { return mock_gamedir; }
 void FS_CreatePath (char *path) { (void)path; }
-int EXPORT FS_LoadFile (const char *path, void **buffer) { (void)path; if (buffer) *buffer = NULL; return -1; }
+static const char	*mock_file_name = NULL;
+static const char	*mock_file_bytes = NULL;
+static int			mock_file_len = 0;
+
+int EXPORT FS_LoadFile (const char *path, void **buffer)
+{
+	if (mock_file_name && path && Q_stricmp (path, mock_file_name) == 0 && mock_file_bytes && mock_file_len > 0)
+	{
+		if (buffer)
+			*buffer = (void *)mock_file_bytes;
+		return mock_file_len;
+	}
+	if (buffer)
+		*buffer = NULL;
+	return -1;
+}
 void EXPORT FS_FreeFile (void *buffer) { (void)buffer; }
 
 static char *mock_map_files[] = {
@@ -1564,6 +1579,60 @@ int main (int argc, char **argv)
 			strncat (all_stuff, cap_stufftext[k], sizeof(all_stuff) - strlen (all_stuff) - 1);
 		CHECK (strstr (all_stuff, "\x7fp vbots ") == NULL,
 			"vbots test: non-bot server omits vbots");
+	}
+
+	/* 21. Explicit sv_vote_maplist file: bounded non-NUL-terminated read & strict allowlist */
+	{
+		/* Intentionally NOT NUL-terminated at len; trailing garbage must not corrupt final map entry */
+		static const char raw_bmmaps[] = "xmas_combat\r\nxmas_wasted\r\nteam_wpndm1_finalGARBAGE_OVERREAD";
+		const int raw_len = (int)(sizeof("xmas_combat\r\nxmas_wasted\r\nteam_wpndm1_final") - 1);
+		char all_stuff[4096];
+		int k;
+
+		SetupWorld ("bm_xmas", 1, 1, 1, true);
+		mock_file_name = "bmmaps.txt";
+		mock_file_bytes = raw_bmmaps;
+		mock_file_len = raw_len;
+		Cvar_Set ("sv_vote_maplist", "bmmaps.txt");
+		mock_clients[0].has_vote_proto = true;
+		mock_clients[0].lastframe = 1;
+		Mock_ResetCaptures ();
+
+		/* vmaps must pump ONLY the 3 allowlisted Xmas Bagman maps (not team_rc/team_sr) */
+		SendCmd (&mock_clients[0], "\x7fp vmaps 2 0");
+		for (k = 0; k < 4; k++)
+			SV_Vote_Frame ();
+		all_stuff[0] = 0;
+		for (k = 0; k < cap_stufftext_count; k++)
+			strncat (all_stuff, cap_stufftext[k], sizeof(all_stuff) - strlen (all_stuff) - 1);
+		CHECK (strstr (all_stuff, "xmas_combat") != NULL, "sv_vote_maplist: xmas_combat streamed");
+		CHECK (strstr (all_stuff, "xmas_wasted") != NULL, "sv_vote_maplist: xmas_wasted streamed");
+		CHECK (strstr (all_stuff, "team_wpndm1_final") != NULL,
+			"sv_vote_maplist: final line without trailing newline/NUL parsed cleanly");
+		CHECK (strstr (all_stuff, "GARBAGE") == NULL,
+			"sv_vote_maplist: bounded read did not overread past file length");
+		CHECK (strstr (all_stuff, "team_rc") == NULL && strstr (all_stuff, "team_sr") == NULL,
+			"sv_vote_maplist: non-Xmas Bagman maps excluded from Vote-O-Matic list");
+
+		/* Direct votemap to non-list Bagman map must be rejected */
+		Mock_ResetCaptures ();
+		SendCmd (&mock_clients[0], "votemap team_rc");
+		CHECK (strstr (cap_client_print, "not allowed") != NULL,
+			"sv_vote_maplist: direct votemap team_rc rejected");
+		CHECK (cap_broadcast[0] == 0 && cap_cbuf[0] == 0, "sv_vote_maplist: rejected map did not start vote");
+
+		/* Direct votemap to final line in list (team_wpndm1_final) must be accepted */
+		Mock_ResetCaptures ();
+		SendCmd (&mock_clients[0], "votemap team_wpndm1_final");
+		CHECK (strstr (cap_client_print, "not allowed") == NULL,
+			"sv_vote_maplist: votemap team_wpndm1_final accepted");
+		CHECK (strstr (cap_broadcast, "Change map: team_wpndm1_final") != NULL,
+			"sv_vote_maplist: votemap team_wpndm1_final started/passed Change map vote");
+
+		mock_file_name = NULL;
+		mock_file_bytes = NULL;
+		mock_file_len = 0;
+		Cvar_Set ("sv_vote_maplist", "");
 	}
 
 	if (dump)
