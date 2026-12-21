@@ -3273,7 +3273,11 @@ static void SV_ExecuteUserCommand (char *s)
 	if (!strcmp(Cmd_Argv(0), "-activate")
 		&& Q_strncasecmp(Cvar_VariableString("game"), "crash", 5) != 0
 		&& Q_strncasecmp(Cvar_VariableString("gamedir"), "crash", 5) != 0)
-		return;
+	{
+		cvar_t *sd = Cvar_FindVar ("sv_stealth_doors");
+		if (!sd || sd->intvalue == 0)
+			return;
+	}
 
 	if (!strcmp(Cmd_Argv(0), "putaway") && SV_Vote_TextMenuActive (sv_client))
 	{

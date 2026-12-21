@@ -1629,6 +1629,30 @@ int main (int argc, char **argv)
 		CHECK (strstr (cap_broadcast, "Change map: team_wpndm1_final") != NULL,
 			"sv_vote_maplist: votemap team_wpndm1_final started/passed Change map vote");
 
+		/* Live edit to explicit maplist file must auto-invalidate vote cache with no restart */
+		{
+			static const char updated_bmmaps[] = "xmas_combat\r\nxmas_wasted\r\nteam_wpndm1_final\r\nteam_stackedwater\r\n";
+			mock_file_bytes = updated_bmmaps;
+			mock_file_len = (int)strlen (updated_bmmaps);
+			mock_clients[0].lastframe = 2;
+			Mock_ResetCaptures ();
+			SendCmd (&mock_clients[0], "\x7fp vmaps 2 0");
+			for (k = 0; k < 4; k++)
+				SV_Vote_Frame ();
+			all_stuff[0] = 0;
+			for (k = 0; k < cap_stufftext_count; k++)
+				strncat (all_stuff, cap_stufftext[k], sizeof(all_stuff) - strlen (all_stuff) - 1);
+			CHECK (strstr (all_stuff, "team_stackedwater") != NULL,
+				"sv_vote_maplist: live file edit auto-refreshed vmaps without server restart");
+
+			Mock_ResetCaptures ();
+			SendCmd (&mock_clients[0], "votemap team_stackedwater");
+			CHECK (strstr (cap_client_print, "not allowed") == NULL,
+				"sv_vote_maplist: newly added team_stackedwater accepted by votemap immediately");
+			CHECK (strstr (cap_broadcast, "Change map: team_stackedwater") != NULL,
+				"sv_vote_maplist: newly added team_stackedwater started/passed Change map vote");
+		}
+
 		mock_file_name = NULL;
 		mock_file_bytes = NULL;
 		mock_file_len = 0;

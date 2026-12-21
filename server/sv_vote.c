@@ -68,6 +68,7 @@ static int				sv_vote_cache_dm = -1;
 static int				sv_vote_cache_tp = -1;
 static char				sv_vote_cache_gamedir[MAX_OSPATH];
 static char				sv_vote_cache_maplist[256];
+static unsigned int		sv_vote_cache_explicit_hash = 0u;
 static qboolean			sv_vote_cache_valid = false;
 static kp_vote_map_t	sv_vote_scan_all[KP_VOTE_MAX_MAPS];
 static int				sv_vote_scan_all_count = 0;
@@ -723,13 +724,158 @@ static void SV_Vote_AbortScan (void)
 	sv_vote_scan_active = false;
 }
 
+static unsigned int SV_Vote_HashBytes (const char *buf, int len)
+{
+	unsigned int h = 2166136261u;
+	int i;
+
+	if (!buf || len <= 0)
+		return 0u;
+	for (i = 0; i < len; i++)
+	{
+		h ^= (unsigned int)(unsigned char)buf[i];
+		h *= 16777619u;
+	}
+	return h ? h : 1u;
+}
+
+static qboolean SV_Vote_RelPathSafe (const char *relpath)
+{
+	if (!relpath || !relpath[0])
+		return false;
+	if (relpath[0] == '/' || relpath[0] == '\\' || strchr (relpath, ':') != NULL || strstr (relpath, "..") != NULL)
+		return false;
+	return true;
+}
+
+/* Read an explicit maplist file fresh from disk when present in FS_Gamedir() so edits to
+ * bmmaps.txt / maplist.txt bypass fs_cache's cached file length; fall back to FS_LoadFile()
+ * for inherited base/pak files and offline unit-test mocks. */
+static qboolean SV_Vote_LoadExplicitFile (const char *relpath, char **out_buf, int *out_len, qboolean *out_heap)
+{
+	const char *gdir;
+	char *fbuf = NULL;
+	int flen;
+
+	if (!out_buf || !out_len || !out_heap)
+		return false;
+	*out_buf = NULL;
+	*out_len = 0;
+	*out_heap = false;
+	if (!relpath || !relpath[0])
+		return false;
+
+	gdir = FS_Gamedir ();
+	if (gdir && gdir[0] && SV_Vote_RelPathSafe (relpath))
+	{
+		char ospath[MAX_OSPATH];
+		FILE *fp;
+
+		Com_sprintf (ospath, sizeof(ospath), "%s/%s", gdir, relpath);
+		fp = fopen (ospath, "rb");
+		if (fp)
+		{
+			long sz;
+			if (fseek (fp, 0, SEEK_END) == 0 && (sz = ftell (fp)) > 0 && sz <= (256L * 1024L))
+			{
+				char *heap = (char *)malloc ((size_t)sz + 1u);
+				if (heap)
+				{
+					size_t nread;
+					rewind (fp);
+					nread = fread (heap, 1, (size_t)sz, fp);
+					fclose (fp);
+					if (nread > 0)
+					{
+						heap[nread] = 0;
+						*out_buf = heap;
+						*out_len = (int)nread;
+						*out_heap = true;
+						return true;
+					}
+					free (heap);
+					return false;
+				}
+			}
+			fclose (fp);
+		}
+	}
+
+	flen = FS_LoadFile (relpath, (void **)&fbuf);
+	if (flen > 0 && fbuf)
+	{
+		*out_buf = fbuf;
+		*out_len = flen;
+		*out_heap = false;
+		return true;
+	}
+	return false;
+}
+
+static void SV_Vote_FreeExplicitFile (char *buf, qboolean is_heap)
+{
+	if (!buf)
+		return;
+	if (is_heap)
+		free (buf);
+	else
+		FS_FreeFile (buf);
+}
+
+static unsigned int SV_Vote_ExplicitSourceHash (int dm, const char *ml_cvar)
+{
+	char *buf = NULL;
+	int flen = 0;
+	qboolean is_heap = false;
+	unsigned int h = 0u;
+
+	if (ml_cvar && ml_cvar[0])
+	{
+		if (SV_Vote_LoadExplicitFile (ml_cvar, &buf, &flen, &is_heap))
+		{
+			h = SV_Vote_HashBytes (buf, flen);
+			SV_Vote_FreeExplicitFile (buf, is_heap);
+			return h;
+		}
+		return 0u;
+	}
+
+	if (dm != 0)
+	{
+		const char *mod_file = Cvar_VariableString ("custom_map_file");
+		if (mod_file && mod_file[0] && SV_Vote_LoadExplicitFile (mod_file, &buf, &flen, &is_heap))
+		{
+			h = SV_Vote_HashBytes (buf, flen);
+			SV_Vote_FreeExplicitFile (buf, is_heap);
+			return h;
+		}
+		if (SV_Vote_LoadExplicitFile ("maplist.txt", &buf, &flen, &is_heap))
+		{
+			h = SV_Vote_HashBytes (buf, flen);
+			SV_Vote_FreeExplicitFile (buf, is_heap);
+			return h;
+		}
+	}
+	return 0u;
+}
+
 static qboolean SV_Vote_CacheMatches (int dm, int tp, const char *gdir, const char *ml_cvar)
 {
-	return (sv_vote_cache_valid
+	if (!(sv_vote_cache_valid
 		&& sv_vote_cache_dm == dm
 		&& sv_vote_cache_tp == tp
 		&& strcmp (sv_vote_cache_gamedir, gdir) == 0
-		&& strcmp (sv_vote_cache_maplist, ml_cvar) == 0) ? true : false;
+		&& strcmp (sv_vote_cache_maplist, ml_cvar) == 0))
+		return false;
+
+	if ((ml_cvar && ml_cvar[0])
+		|| sv_vote_cache_explicit_hash != 0u
+		|| (dm != 0 && Cvar_VariableString ("custom_map_file")[0] != 0))
+	{
+		if (SV_Vote_ExplicitSourceHash (dm, ml_cvar) != sv_vote_cache_explicit_hash)
+			return false;
+	}
+	return true;
 }
 
 static qboolean SV_Vote_ScanMatches (int dm, int tp, const char *gdir, const char *ml_cvar)
@@ -777,22 +923,26 @@ static void SV_Vote_FinalizeAutoScan (void)
 	sv_vote_cache_tp = sv_vote_scan_tp;
 	VoteStrCpy (sv_vote_cache_gamedir, sv_vote_scan_gamedir, sizeof(sv_vote_cache_gamedir));
 	VoteStrCpy (sv_vote_cache_maplist, sv_vote_scan_maplist, sizeof(sv_vote_cache_maplist));
+	sv_vote_cache_explicit_hash = 0u;
 	sv_vote_cache_valid = true;
 	SV_Vote_AbortScan ();
 }
 
-static qboolean SV_Vote_TryLoadExplicitLists (int dm, const char *ml_cvar)
+static qboolean SV_Vote_TryLoadExplicitLists (int dm, const char *ml_cvar, unsigned int *out_hash)
 {
 	qboolean used_explicit = false;
+	unsigned int src_hash = 0u;
 
 	if (ml_cvar && ml_cvar[0])
 	{
 		char *buf = NULL;
-		int flen = FS_LoadFile (ml_cvar, (void **)&buf);
-		if (flen > 0 && buf)
+		int flen = 0;
+		qboolean is_heap = false;
+		if (SV_Vote_LoadExplicitFile (ml_cvar, &buf, &flen, &is_heap))
 		{
+			src_hash = SV_Vote_HashBytes (buf, flen);
 			used_explicit = SV_Vote_LoadExplicitListText (buf, flen);
-			FS_FreeFile (buf);
+			SV_Vote_FreeExplicitFile (buf, is_heap);
 		}
 		else
 		{
@@ -820,19 +970,24 @@ static qboolean SV_Vote_TryLoadExplicitLists (int dm, const char *ml_cvar)
 		const char *mod_file = Cvar_VariableString ("custom_map_file");
 		char *buf = NULL;
 		int flen = 0;
+		qboolean is_heap = false;
 
-		if (mod_file && mod_file[0] && (flen = FS_LoadFile (mod_file, (void **)&buf)) > 0 && buf)
+		if (mod_file && mod_file[0] && SV_Vote_LoadExplicitFile (mod_file, &buf, &flen, &is_heap))
 		{
+			src_hash = SV_Vote_HashBytes (buf, flen);
 			used_explicit = SV_Vote_LoadExplicitListText (buf, flen);
-			FS_FreeFile (buf);
+			SV_Vote_FreeExplicitFile (buf, is_heap);
 		}
-		else if ((flen = FS_LoadFile ("maplist.txt", (void **)&buf)) > 0 && buf)
+		else if (SV_Vote_LoadExplicitFile ("maplist.txt", &buf, &flen, &is_heap))
 		{
+			src_hash = SV_Vote_HashBytes (buf, flen);
 			used_explicit = SV_Vote_LoadExplicitListText (buf, flen);
-			FS_FreeFile (buf);
+			SV_Vote_FreeExplicitFile (buf, is_heap);
 		}
 	}
 
+	if (out_hash)
+		*out_hash = used_explicit ? src_hash : 0u;
 	return used_explicit;
 }
 
@@ -842,6 +997,7 @@ static void SV_Vote_StartMapCache (void)
 	int tp = Cvar_IntValue ("teamplay");
 	const char *gdir = FS_Gamedir ();
 	const char *ml_cvar = sv_vote_maplist ? sv_vote_maplist->string : "";
+	unsigned int explicit_hash = 0u;
 
 	if (SV_Vote_CacheMatches (dm, tp, gdir, ml_cvar))
 		return;
@@ -850,9 +1006,10 @@ static void SV_Vote_StartMapCache (void)
 
 	SV_Vote_AbortScan ();
 	sv_vote_cache_valid = false;
+	sv_vote_cache_explicit_hash = 0u;
 	sv_vote_map_count = 0;
 
-	if (SV_Vote_TryLoadExplicitLists (dm, ml_cvar))
+	if (SV_Vote_TryLoadExplicitLists (dm, ml_cvar, &explicit_hash))
 	{
 		if (sv_vote_map_count > 1)
 			qsort (sv_vote_maps, (size_t)sv_vote_map_count, sizeof(sv_vote_maps[0]), SV_Vote_MapSortCmp);
@@ -864,6 +1021,7 @@ static void SV_Vote_StartMapCache (void)
 		sv_vote_cache_tp = tp;
 		VoteStrCpy (sv_vote_cache_gamedir, gdir, sizeof(sv_vote_cache_gamedir));
 		VoteStrCpy (sv_vote_cache_maplist, ml_cvar, sizeof(sv_vote_cache_maplist));
+		sv_vote_cache_explicit_hash = explicit_hash;
 		sv_vote_cache_valid = true;
 		return;
 	}
@@ -971,25 +1129,30 @@ static const kp_vote_map_t *SV_Vote_FindAllowedMap (const char *bsp)
 	}
 
 	sv_vote_cache_valid = false;
+	sv_vote_cache_explicit_hash = 0u;
 	sv_vote_map_count = 0;
-	if (SV_Vote_TryLoadExplicitLists (dm, ml_cvar))
 	{
-		SV_Vote_AbortScan ();
-		if (sv_vote_map_count > 1)
-			qsort (sv_vote_maps, (size_t)sv_vote_map_count, sizeof(sv_vote_maps[0]), SV_Vote_MapSortCmp);
-		SV_Vote_SaveDiskCache ();
-		SV_Vote_RefreshMapListHash ();
-		sv_vote_cache_dm = dm;
-		sv_vote_cache_tp = tp;
-		VoteStrCpy (sv_vote_cache_gamedir, gdir, sizeof(sv_vote_cache_gamedir));
-		VoteStrCpy (sv_vote_cache_maplist, ml_cvar, sizeof(sv_vote_cache_maplist));
-		sv_vote_cache_valid = true;
-		for (i = 0; i < sv_vote_map_count; i++)
+		unsigned int explicit_hash = 0u;
+		if (SV_Vote_TryLoadExplicitLists (dm, ml_cvar, &explicit_hash))
 		{
-			if (Q_stricmp (sv_vote_maps[i].bsp, bsp) == 0)
-				return &sv_vote_maps[i];
+			SV_Vote_AbortScan ();
+			if (sv_vote_map_count > 1)
+				qsort (sv_vote_maps, (size_t)sv_vote_map_count, sizeof(sv_vote_maps[0]), SV_Vote_MapSortCmp);
+			SV_Vote_SaveDiskCache ();
+			SV_Vote_RefreshMapListHash ();
+			sv_vote_cache_dm = dm;
+			sv_vote_cache_tp = tp;
+			VoteStrCpy (sv_vote_cache_gamedir, gdir, sizeof(sv_vote_cache_gamedir));
+			VoteStrCpy (sv_vote_cache_maplist, ml_cvar, sizeof(sv_vote_cache_maplist));
+			sv_vote_cache_explicit_hash = explicit_hash;
+			sv_vote_cache_valid = true;
+			for (i = 0; i < sv_vote_map_count; i++)
+			{
+				if (Q_stricmp (sv_vote_maps[i].bsp, bsp) == 0)
+					return &sv_vote_maps[i];
+			}
+			return NULL;
 		}
-		return NULL;
 	}
 
 	memset (&direct_map, 0, sizeof(direct_map));
