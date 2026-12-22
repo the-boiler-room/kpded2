@@ -1301,7 +1301,7 @@ int KP_Vote_IsSafeServerCvar (const char *name, const char *value)
 		"sv_respawn_mods", "sv_respawn_weapons", "sv_respawn_ammo",
 		"sv_respawn_powerups",
 		"g_cashspawndelay", "g_select_empty",
-		"g_props_model", "g_entity_scale", "g_unrestricted_keys",
+		"g_props_model", "g_entity_scale", "g_unrestricted_keys", "g_rat_no_damage",
 		"teamplay", "anti_spawncamp", "no_spec", "realmode",
 		"idle_client", "antilag", "props", "bonus", "no_zoom",
 		"weapon_spawn_delay",

@@ -2055,7 +2055,8 @@ static const sv_vote_setting_t s_sv_vote_settings[] = {
 	{ "sv_dm_cutscenes",       "MP Cutscenes",      SV_VSET_TOGGLE,  "1",   "",  1, 0, { NULL }, { NULL }, SV_VMODE_ALL },
 	{ "g_props_model",         "Generic Props",     SV_VSET_TOGGLE,  "1",   "",  1, 0, { NULL }, { NULL }, SV_VMODE_ALL },
 	{ "g_entity_scale",        "Uncapped Scale",    SV_VSET_TOGGLE,  "1",   "",  1, 0, { NULL }, { NULL }, SV_VMODE_ALL },
-	{ "g_unrestricted_keys",   "Unrestricted Keys", SV_VSET_TOGGLE,  "1",   "",  1, 0, { NULL }, { NULL }, SV_VMODE_ALL }
+	{ "g_unrestricted_keys",   "Unrestricted Keys", SV_VSET_TOGGLE,  "1",   "",  1, 0, { NULL }, { NULL }, SV_VMODE_ALL },
+	{ "g_rat_no_damage",       "Harmless Rats",     SV_VSET_TOGGLE,  "1",   "",  1, 0, { NULL }, { NULL }, SV_VMODE_ALL }
 };
 #define NUM_SV_VOTE_SETTINGS ((int)(sizeof(s_sv_vote_settings) / sizeof(s_sv_vote_settings[0])))
 

@@ -819,6 +819,7 @@ static const kpx_sync_opt_t kpx_sync_opts[] = {
 	{ "g_props_model",          NULL },
 	{ "g_entity_scale",         NULL },
 	{ "g_unrestricted_keys",    NULL },
+	{ "g_rat_no_damage",        NULL },
 	{ "antilag",                NULL },
 	{ "props",                  NULL },
 	{ "bonus",                  NULL },
